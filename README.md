@@ -118,3 +118,7 @@ pytest -q
 8. Run the full automated suite, resolve failures, and conduct a security review.
 9. Obtain school approval for privacy, retention, safeguarding, and data migration.
 10. Test on actual desktop, tablet and mobile browsers before launch.
+
+
+### Passport photo support
+Student and staff profile forms accept JPEG, PNG and WebP images up to 5 MB. Pillow validates and normalizes images to JPEG, applies EXIF orientation, and limits output dimensions. Files are stored under the configured private upload directory and served only through an authenticated, role-checked route. Ensure `SCHOOL_UPLOAD_DIR` points to persistent private storage in production.

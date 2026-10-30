@@ -53,3 +53,27 @@ Static verification after these changes:
 - Extracted database creation SQL executed successfully in an isolated SQLite database and required tables were present.
 
 Runtime pytest, browser acceptance tests and penetration/security tests remain unverified because Flask and Werkzeug are unavailable in this build environment and package downloads are blocked. Do not use this release with real school records until these tests pass in a properly provisioned environment.
+
+## Passport photo verification checklist
+Static checks performed for this update:
+- Python source compiles successfully with `python -m py_compile app.py`.
+- Jinja parsing succeeds for all templates.
+- Student creation and editing forms use multipart form encoding and include a passport photo field.
+- Staff creation and editing forms use multipart form encoding and include a passport photo field.
+- Image upload validates JPEG, PNG and WebP file signatures and enforces a 5 MB size limit.
+- Image files are stored beneath SCHOOL_UPLOAD_DIR/private_uploads/passport_photos, not under public static assets.
+- Image delivery requires login and checks the matching student/parent link or management role.
+Not yet verified: live upload through Flask, file decoding by browsers, image persistence after Render restart, and end-to-end role tests. Run these in the deployed staging service before entering real records.
+
+
+## Diagnostic pass: 2026-10-30
+Static checks completed: Python compilation for `app.py` and `tests/test_app.py`; Jinja parsing for all 26 HTML templates; ZIP integrity check. Added integration tests for student and staff passport photo upload/retrieval. Full Flask test execution was not possible in this environment because Flask and Werkzeug are not installed and package repository access is unavailable. Therefore database-backed request tests, login/role tests, file upload round trips and deployment smoke tests remain unverified. Do not treat this build as production-approved until these tests pass in the deployment environment.
+
+## Version 10 scan results
+- `python -m py_compile app.py tests/test_app.py`: passed.
+- Jinja parsing: all 26 HTML templates passed.
+- Template `url_for` endpoint reference scan: no missing endpoints found.
+- ZIP integrity: passed.
+- `pytest -q`: blocked during collection by `ModuleNotFoundError: No module named 'flask'`. No application tests executed.
+- Static review found that staff lookup inherited a 500-record limit. Updated the staff directory query to include all staff records and added regression tests for older records.
+- Live HTTP, database migration, authentication, role isolation, image upload/display, and Render persistence remain unverified. Install requirements and run the complete test suite in a staging environment before production use.

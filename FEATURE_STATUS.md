@@ -35,3 +35,31 @@ Status meanings: **Implemented foundation** means a basic database-backed workfl
 | 29. Testing and QA | Not verified | Static Python compilation only. Install dependencies, run pytest, conduct role isolation and workflow acceptance tests before real use. |
 
 Do not use real student, health, safeguarding or financial records until the outstanding security and workflow work has been completed and verified. Parent/Guardian accounts support multiple linked children. This updated workflow has not yet been runtime-tested.
+
+## Passport photographs (added in this update)
+- Student photo upload on new and existing student records: implemented in source.
+- Staff photo upload on new and existing staff records: implemented in source.
+- Supported formats: JPEG, PNG, WebP. Maximum file size: 5 MB.
+- Private storage uses SCHOOL_UPLOAD_DIR and therefore the configured persistent Render disk.
+- Access to student photographs is restricted by role and parent/student record linkage. Staff photographs are restricted to Administrator, Proprietor and Headteacher roles.
+- Runtime upload and browser display tests remain pending because the current build environment lacks Flask and package network access.
+
+
+## Diagnostic update (2026-10-30)
+- Fixed private passport-photo URL resolution for both student and staff records. Stored paths include `passport_photos/`; the private route now safely normalizes this prefix before resolving files.
+- Restricted student photograph delivery by role and assigned class. Parent and student accounts remain limited to linked records. Finance-only accounts no longer receive student photo access.
+- Passport uploads now decode and validate the image using Pillow, apply EXIF orientation, normalize to JPEG, resize to a maximum 1600px edge, and enforce the 5 MB input limit.
+- Added automated integration tests for student and staff photo upload and retrieval. These tests require the Flask dependencies and remain unexecuted in this build environment.
+
+### Passport photograph access update
+- Accountant: permitted to view student and staff passport photographs through authenticated private-photo routes.
+- Existing parent/student/teacher access boundaries remain in force.
+- Runtime permission tests must be run in the deployment environment before production use.
+
+## Version 9 update
+Student directory lookup now supports typed name/admission-number search and direct dropdown selection. Staff & HR lookup now supports typed name/staff-number/record-ID search and direct dropdown selection. Syntax and template parsing checks passed. Full authenticated browser and role-permission tests remain outstanding.
+
+## Version 10 record lookup scan
+- Staff directory search and dropdown options now query the full staff register. The previous shared 500-record cap could hide older staff from search and selection.
+- Regression tests added for student search and selection and staff lookup beyond 500 records.
+- These regression tests have not executed in this environment because Flask and Werkzeug are unavailable.
