@@ -4,6 +4,8 @@ from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, flash, session, g, make_response, abort, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
+from werkzeug.exceptions import RequestEntityTooLarge
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.environ.get('SCHOOL_DB', os.path.join(BASE_DIR, 'school.db'))
@@ -59,7 +61,7 @@ def init_db():
       class_id INTEGER REFERENCES classes(id), guardian_name TEXT, guardian_phone TEXT,
       guardian_email TEXT, guardian_occupation TEXT, guardian_address TEXT,
       emergency_name TEXT, emergency_phone TEXT, status TEXT NOT NULL DEFAULT 'Active',
-      notes TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      notes TEXT DEFAULT '', photo_path TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS enrolment_history (
@@ -130,6 +132,9 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_parent_children_student ON parent_children(student_id);
     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
     ''')
+    student_cols={r[1] for r in conn.execute('PRAGMA table_info(students)').fetchall()}
+    if 'photo_path' not in student_cols:
+        conn.execute('ALTER TABLE students ADD COLUMN photo_path TEXT')
     user_cols={r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()}
     if 'must_change_password' not in user_cols:
         conn.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
@@ -256,7 +261,7 @@ def csrf_context():
 def dashboard():
     conn = db(); user = current_user()
     where, params = '', []
-    if user['role'] in {'Class Teacher','Subject Teacher'}:
+    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
         if not user['assigned_class']:
             abort(403)
         where = ' WHERE c.name=?'; params = [user['assigned_class']]
@@ -268,34 +273,116 @@ def dashboard():
     gender_rows = conn.execute('SELECT gender, COUNT(*) n FROM students s LEFT JOIN classes c ON c.id=s.class_id'+where+' GROUP BY gender', params).fetchall()
     genders = {r['gender'] or 'Unspecified':r['n'] for r in gender_rows}
     class_rows = conn.execute('SELECT c.id, c.name, COUNT(s.id) n FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status="Active" WHERE c.active=1 GROUP BY c.id ORDER BY c.id').fetchall()
-    if user['role'] in {'Class Teacher','Subject Teacher'}:
+    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
         class_rows = [r for r in class_rows if r['name'] == user['assigned_class']]
     month_sql="SELECT substr(s.admission_date,1,7) month, COUNT(*) n FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.admission_date >= date('now','-11 months','start of month')"
     month_params=[]
-    if user['role'] in {'Class Teacher','Subject Teacher'}:
+    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
         month_sql+=' AND c.name=?'; month_params.append(user['assigned_class'])
     month_sql+=' GROUP BY month ORDER BY month'
     month_rows=conn.execute(month_sql,month_params).fetchall()
     recent = conn.execute('SELECT s.*, c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id'+where+' ORDER BY s.created_at DESC LIMIT 8', params).fetchall()
     return render_template('dashboard.html', total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
                            genders=genders, class_rows=class_rows, month_rows=month_rows, recent=recent,
-                           new_this_month=conn.execute("SELECT COUNT(*) FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.admission_date >= date('now','start of month')" + (" AND c.name=?" if user['role'] in {'Class Teacher','Subject Teacher'} else ''), ([user['assigned_class']] if user['role'] in {'Class Teacher','Subject Teacher'} else [])).fetchone()[0])
+                           new_this_month=conn.execute("SELECT COUNT(*) FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.admission_date >= date('now','start of month')" + (" AND c.name=?" if user['role'] in {'Class Teacher','Subject Teacher','Teacher'} else ''), ([user['assigned_class']] if user['role'] in {'Class Teacher','Subject Teacher','Teacher'} else [])).fetchone()[0])
+
+def _save_passport_photo(upload, category, old_path=None):
+    """Validate, normalize and privately store a passport photograph."""
+    if not upload or not upload.filename:
+        return old_path
+    if category not in {'students', 'staff'}:
+        raise ValueError('Invalid photograph category.')
+    limit = 5 * 1024 * 1024
+    if upload.content_length and upload.content_length > limit:
+        raise ValueError('Passport photo must be 5 MB or smaller.')
+    data = upload.stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('Passport photo must be 5 MB or smaller.')
+    if not data:
+        raise ValueError('Choose a photograph to upload.')
+    try:
+        from io import BytesIO
+        with Image.open(BytesIO(data)) as source:
+            if source.format not in {'JPEG', 'PNG', 'WEBP'}:
+                raise ValueError('Upload a valid JPEG, PNG or WebP image.')
+            if source.width < 50 or source.height < 50 or source.width > 8000 or source.height > 8000:
+                raise ValueError('Photograph dimensions must be between 50 and 8000 pixels.')
+            source.verify()
+        with Image.open(BytesIO(data)) as source:
+            image = ImageOps.exif_transpose(source).convert('RGB')
+            image.thumbnail((1600, 1600))
+            folder = os.path.join(document_upload_dir(), 'passport_photos', category)
+            os.makedirs(folder, exist_ok=True)
+            filename = uuid.uuid4().hex + '.jpg'
+            target = os.path.join(folder, filename)
+            image.save(target, format='JPEG', quality=88, optimize=True)
+    except ValueError:
+        raise
+    except (UnidentifiedImageError, OSError, SyntaxError):
+        raise ValueError('The selected file is not a valid, readable photograph.')
+    return os.path.relpath(target, document_upload_dir()).replace(os.sep, '/')
+
+@app.route('/private/passport/<path:photo_path>')
+@login_required
+def private_passport_photo(photo_path):
+    # Resolve only paths stored by this application and keep all images private.
+    root=os.path.realpath(os.path.join(document_upload_dir(),'passport_photos'))
+    requested=photo_path.replace('\\','/')
+    if requested.startswith('passport_photos/'):
+        requested=requested[len('passport_photos/'):]
+    target=os.path.realpath(os.path.join(root,requested))
+    if not target.startswith(root + os.sep) or not os.path.isfile(target): abort(404)
+    user=current_user(); role=user['role']
+    stored=os.path.relpath(target,root).replace(os.sep,'/')
+    if stored.startswith('students/'):
+        canonical='passport_photos/'+stored
+        row=db().execute('SELECT id,class_id FROM students WHERE photo_path=?',(canonical,)).fetchone()
+        if not row: abort(404)
+        if role in {'Parent/Guardian'}:
+            allowed=db().execute('SELECT 1 FROM parent_children WHERE user_id=? AND student_id=?',(user['id'],row['id'])).fetchone()
+            if not allowed: abort(403)
+        elif role=='Student':
+            if user['student_id'] != row['id']: abort(403)
+        elif role in {'Administrator','Proprietor','Headteacher','Admissions Officer','Accountant'}:
+            # Accountants need profile photographs for identity checks on fee and payment records.
+            pass
+        elif role in {'Class Teacher','Subject Teacher','Teacher'}:
+            assigned=user['assigned_class']
+            class_row=db().execute('SELECT name FROM classes WHERE id=?',(row['class_id'],)).fetchone() if row['class_id'] else None
+            if not assigned or not class_row or class_row['name'] != assigned: abort(403)
+        else: abort(403)
+    elif stored.startswith('staff/'):
+        if role not in {'Administrator','Proprietor','Headteacher','Accountant'}: abort(403)
+        # Staff photo records are stored as payload JSON. Verify the requested
+        # path is referenced by an existing staff record before serving it.
+        found=False
+        for item in db().execute("SELECT payload_json FROM school_records WHERE module_key='staff'").fetchall():
+            try: payload=json.loads(item['payload_json'])
+            except (ValueError,TypeError): continue
+            if payload.get('passport_photo_path')=='passport_photos/'+stored: found=True; break
+        if not found: abort(404)
+    else: abort(404)
+    response=send_file(target,conditional=True,max_age=0)
+    response.headers['Cache-Control']='private, no-store'
+    response.headers['X-Content-Type-Options']='nosniff'
+    return response
 
 @app.route('/students')
 @roles_required(*STUDENT_ACCESS_ROLES)
 def students():
-    conn=db(); q=request.args.get('q','').strip(); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
+    conn=db(); q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
     sql='SELECT s.*, c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
+    if selected_student.isdigit(): sql += ' AND s.id=?'; args.append(int(selected_student))
     if q: sql += ' AND (s.first_name||" "||s.last_name LIKE ? OR s.admission_no LIKE ? OR s.guardian_phone LIKE ?)'; args += [f'%{q}%']*3
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
-    if current_user()['role'] in {'Class Teacher','Subject Teacher'}:
+    if current_user()['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
         if not current_user()['assigned_class']: abort(403)
         sql+=' AND c.name=?'; args.append(current_user()['assigned_class'])
     sql+=' ORDER BY s.last_name,s.first_name'
     rows=conn.execute(sql,args).fetchall()
-    return render_template('students.html', students=rows, classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'class_id':class_id,'status':status,'gender':gender}, can_manage=current_user()['role'] in MANAGE_ROLES)
+    return render_template('students.html', students=rows, student_choices=conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE (? NOT IN ('Class Teacher','Subject Teacher','Teacher') OR c.name=?) ORDER BY s.last_name,s.first_name",(current_user()['role'],current_user()['assigned_class'] or '')).fetchall(), classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender}, can_manage=current_user()['role'] in MANAGE_ROLES)
 
 @app.route('/students/new', methods=['GET','POST'])
 @roles_required(*MANAGE_ROLES)
@@ -323,8 +410,11 @@ def student_new():
             flash('That admission number already exists. Please use a unique number.','error')
         else:
             class_id=int(f['class_id']) if f.get('class_id','').isdigit() else None
-            cur=conn.execute('''INSERT INTO students(admission_no,first_name,last_name,dob,gender,nationality,address,admission_date,class_id,guardian_name,guardian_phone,guardian_email,guardian_occupation,guardian_address,emergency_name,emergency_phone,status,notes)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),f.get('status','Active'),f.get('notes','').strip()))
+            try: photo_path=_save_passport_photo(request.files.get('passport_photo'),'students')
+            except ValueError as exc:
+                flash(str(exc),'error'); return render_template('student_form.html', student=None, classes=classes, admission_no=adm, title='Register student')
+            cur=conn.execute('''INSERT INTO students(admission_no,first_name,last_name,dob,gender,nationality,address,admission_date,class_id,guardian_name,guardian_phone,guardian_email,guardian_occupation,guardian_address,emergency_name,emergency_phone,status,notes,photo_path)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),f.get('status','Active'),f.get('notes','').strip(),photo_path))
             sid=cur.lastrowid
             cls=conn.execute('SELECT name FROM classes WHERE id=?',(class_id,)).fetchone()
             conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(sid,cls['name'] if cls else '',date.today().year,'Current',f.get('status','Active')))
@@ -337,8 +427,7 @@ def student_detail(student_id):
     conn=db(); s=conn.execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?',(student_id,)).fetchone()
     if not s: abort(404)
     u=current_user()
-    if u['role'] in {'Class Teacher','Subject Teacher'} and (not u['assigned_class'] or s['class_name']!=u['assigned_class']): abort(403)
-    if u['role']=='Accountant' and u['role'] not in FINANCE_ROLES: abort(403)
+    if u['role'] in {'Class Teacher','Subject Teacher','Teacher'} and (not u['assigned_class'] or s['class_name']!=u['assigned_class']): abort(403)
     fees=conn.execute('SELECT * FROM fees WHERE student_id=? ORDER BY payment_date DESC,id DESC',(student_id,)).fetchall()
     history=conn.execute('SELECT * FROM enrolment_history WHERE student_id=? ORDER BY changed_at DESC',(student_id,)).fetchall()
     return render_template('student_detail.html', student=s, fees=fees, history=history, can_manage=u['role'] in MANAGE_ROLES, can_finance=u['role'] in FINANCE_ROLES)
@@ -364,8 +453,11 @@ def student_edit(student_id):
             old_class=conn.execute('SELECT name FROM classes WHERE id=?',(s['class_id'],)).fetchone()
             new_class=conn.execute('SELECT name FROM classes WHERE id=?',(class_id,)).fetchone()
             status=f.get('status','Active')
-            conn.execute('''UPDATE students SET admission_no=?,first_name=?,last_name=?,dob=?,gender=?,nationality=?,address=?,admission_date=?,class_id=?,guardian_name=?,guardian_phone=?,guardian_email=?,guardian_occupation=?,guardian_address=?,emergency_name=?,emergency_phone=?,status=?,notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?''',
-             (adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),status,f.get('notes','').strip(),student_id))
+            try: photo_path=_save_passport_photo(request.files.get('passport_photo'),'students',s['photo_path'])
+            except ValueError as exc:
+                flash(str(exc),'error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student')
+            conn.execute('''UPDATE students SET photo_path=?,admission_no=?,first_name=?,last_name=?,dob=?,gender=?,nationality=?,address=?,admission_date=?,class_id=?,guardian_name=?,guardian_phone=?,guardian_email=?,guardian_occupation=?,guardian_address=?,emergency_name=?,emergency_phone=?,status=?,notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?''',
+             (photo_path,adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),status,f.get('notes','').strip(),student_id))
             if (old_class['name'] if old_class else '') != (new_class['name'] if new_class else '') or status != s['status']:
                 conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(student_id,new_class['name'] if new_class else '',date.today().year,'Current',status))
             conn.commit(); audit('update','student',student_id,adm); flash('Student record updated.','success'); return redirect(url_for('student_detail',student_id=student_id))
@@ -529,13 +621,13 @@ def report_cards():
 def export_students():
     u=current_user()
     if u['role'] not in STUDENT_ACCESS_ROLES: abort(403)
-    q=request.args.get('q','').strip(); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
+    q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
     sql='SELECT s.admission_no,s.first_name,s.last_name,s.dob,s.gender,s.admission_date,c.name class_name,s.status,s.guardian_name,s.guardian_phone FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
     if q: sql+=' AND (s.first_name||" "||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
-    if u['role'] in {'Class Teacher','Subject Teacher'}:
+    if u['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
         if not u['assigned_class']: abort(403)
         sql+=' AND c.name=?'; args.append(u['assigned_class'])
     sql+=' ORDER BY s.last_name,s.first_name'
@@ -575,13 +667,13 @@ def fees_directory():
 def export_students_xlsx():
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
-    u=current_user(); q=request.args.get('q','').strip(); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
+    u=current_user(); q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
     sql='SELECT s.admission_no,s.first_name,s.last_name,s.dob,s.gender,s.admission_date,c.name class_name,s.status,s.guardian_name,s.guardian_phone FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
     if q: sql+=' AND (s.first_name||" "||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
-    if u['role'] in {'Class Teacher','Subject Teacher'}:
+    if u['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
         if not u['assigned_class']: abort(403)
         sql+=' AND c.name=?'; args.append(u['assigned_class'])
     sql+=' ORDER BY s.last_name,s.first_name'; rows=db().execute(sql,args).fetchall()
@@ -603,12 +695,12 @@ def export_students_pdf():
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet
     u=current_user(); sql='SELECT s.admission_no,s.first_name||" "||s.last_name full_name,c.name class_name,s.gender,s.admission_date,s.status FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
-    q=request.args.get('q','').strip(); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
+    q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
     if q: sql+=' AND (s.first_name||" "||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
-    if u['role'] in {'Class Teacher','Subject Teacher'}:
+    if u['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
         if not u['assigned_class']: abort(403)
         sql+=' AND c.name=?'; args.append(u['assigned_class'])
     sql+=' ORDER BY s.last_name,s.first_name'; rows=db().execute(sql,args).fetchall()
@@ -948,7 +1040,7 @@ MODULES = {
   ('student_id','Student','student',True),('event_date','Incident date','date',True),('case_type','Case type','select:Welfare|Discipline|Safeguarding|Referral',True),('priority','Priority','select:Low|Medium|High|Urgent',True),('summary','Restricted summary','textarea',True),('follow_up','Follow-up action','textarea',False),('case_status','Case status','select:Open|Under review|Referred|Closed',True)]},
  'health': {'label':'School Health Register','roles':{'Administrator','Headteacher'},'description':'Restricted basic health and clinic visit register. Store only necessary health information and restrict access.','fields':[
   ('student_id','Student','student',True),('event_date','Visit date','date',True),('visit_reason','Reason for visit','text',True),('action_taken','Action taken','textarea',False),('guardian_contacted','Guardian contacted','select:Yes|No|Not required',True),('referral','Referral','text',False)]},
- 'documents': {'label':'Document Register','roles':{'Administrator','Headteacher','Admissions Officer'},'description':'Register authorised documents and their storage references. Secure file upload is not enabled in this build.','fields':[
+ 'documents': {'label':'Document Register','roles':{'Administrator','Headteacher','Admissions Officer'},'description':'Register document metadata and storage references. Use the private document upload register for file storage.','fields':[
   ('document_title','Document title','text',True),('document_category','Category','select:Student|Staff|School|Finance|Policy|Other',True),('related_person','Related student or staff','text',False),('document_reference','Secure storage reference','text',False),('event_date','Document date','date',False),('access_level','Access level','select:Restricted|Staff only|Management',True),('notes','Notes','textarea',False)]},
 }
 MODULES['staff']['roles'].update({'Administrator'})
@@ -973,7 +1065,13 @@ def _module_rows(key):
         sql += ' AND r.class_name=?'; args.append(user['assigned_class'])
     if key in {'welfare','health'} and user['role'] not in {'Administrator','Headteacher'}:
         abort(403)
-    sql += ' ORDER BY COALESCE(r.event_date,r.created_at) DESC,r.id DESC LIMIT 500'
+    # Staff directory lookup must include every staff record so older staff
+    # members remain searchable and selectable, even after the register grows
+    # beyond the 500-row display cap used by other operational registers.
+    if key == 'staff':
+        sql += ' ORDER BY COALESCE(r.event_date,r.created_at) DESC,r.id DESC'
+    else:
+        sql += ' ORDER BY COALESCE(r.event_date,r.created_at) DESC,r.id DESC LIMIT 500'
     return db().execute(sql,args).fetchall()
 
 def _field_definitions(cfg):
@@ -1015,6 +1113,15 @@ def _save_module_record(key, record_id=None):
                 raise ValueError(f'{label} must be a non-negative number.')
         else:
             payload[name]=value
+    if key=='staff':
+        prior={}
+        if record_id:
+            oldrow=db().execute("SELECT payload_json FROM school_records WHERE id=? AND module_key='staff'",(record_id,)).fetchone()
+            if oldrow:
+                try: prior=json.loads(oldrow['payload_json'])
+                except (ValueError,TypeError): prior={}
+        try: payload['passport_photo_path']=_save_passport_photo(request.files.get('passport_photo'),'staff',prior.get('passport_photo_path'))
+        except ValueError as exc: raise ValueError(str(exc))
     if key=='assessments':
         try:
             score=float(payload.get('score',0)); maximum=float(payload.get('maximum_score',0))
@@ -1090,6 +1197,24 @@ def _save_module_record(key, record_id=None):
 def module_list(key):
     cfg=_module_allowed(key)
     rows=_module_rows(key)
+    search=request.args.get('q','').strip()
+    selected_record=request.args.get('record_id','').strip()
+    staff_choices=[]
+    if key=='staff':
+        for choice in rows:
+            try: choice_payload=json.loads(choice['payload_json'])
+            except (ValueError,TypeError): choice_payload={}
+            staff_choices.append({'id':choice['id'],'full_name':choice_payload.get('full_name',choice['title']),'staff_number':choice_payload.get('staff_number','')})
+    if key=='staff':
+        filtered=[]
+        for row in rows:
+            try: payload=json.loads(row['payload_json'])
+            except (ValueError,TypeError): payload={}
+            haystack=' '.join(str(payload.get(k,'')) for k in ('full_name','staff_number','position','department'))+' '+str(row['id'])
+            if search and search.casefold() not in haystack.casefold(): continue
+            if selected_record.isdigit() and row['id']!=int(selected_record): continue
+            filtered.append(row)
+        rows=filtered
     unpacked=[]
     for row in rows:
         item=dict(row)
@@ -1117,7 +1242,7 @@ def module_list(key):
                 except (ValueError,TypeError): pass
             item['category']=p.get('category',item['category']); item['unit']=p.get('unit') or item['unit']
         inventory_summary=sorted([dict(v,quantity=round(v['quantity'],2),low=v['quantity']<=v['minimum'],negative=v['quantity']<0) for v in balances.values()],key=lambda x:x['name'].casefold())
-    return render_template('module_list.html',cfg=cfg,key=key,records=unpacked,inventory_summary=inventory_summary)
+    return render_template('module_list.html',cfg=cfg,key=key,records=unpacked,inventory_summary=inventory_summary,search=search,selected_record=selected_record,staff_choices=staff_choices)
 
 @app.route('/modules/<key>/new',methods=['GET','POST'])
 @login_required

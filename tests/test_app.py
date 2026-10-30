@@ -206,3 +206,74 @@ def test_80_invoice_payment_link_and_balance_calculation():
         paid = school_app.db().execute('SELECT COALESCE(SUM(amount),0) FROM fees WHERE student_id=? AND purpose=?', (student_id, invoice['invoice_no'])).fetchone()[0]
         assert paid == 25.0
         assert round(invoice['amount'] - invoice['discount'] - paid, 2) == 65.0
+
+
+def test_90_student_passport_photo_upload_and_private_retrieval():
+    from io import BytesIO
+    from PIL import Image
+    client.post('/login', data={'username': 'admin', 'password': 'SchoolSecure2026!'}, follow_redirects=True)
+    token = csrf()
+    image = BytesIO()
+    Image.new('RGB', (120, 160), 'navy').save(image, format='PNG')
+    image.seek(0)
+    response = client.post('/students/new', data={
+        '_csrf': token, 'admission_no': 'KGI-PHOTO-STU-001', 'first_name': 'Photo', 'last_name': 'Student',
+        'admission_date': '2026-10-30', 'status': 'Active', 'passport_photo': (image, 'student.png')
+    }, content_type='multipart/form-data', follow_redirects=True)
+    assert response.status_code == 200
+    with school_app.app.app_context():
+        student = school_app.db().execute("SELECT id,photo_path FROM students WHERE admission_no='KGI-PHOTO-STU-001'").fetchone()
+        assert student and student['photo_path'].startswith('passport_photos/students/')
+    photo = client.get('/private/passport/' + student['photo_path'])
+    assert photo.status_code == 200
+    assert photo.mimetype == 'image/jpeg'
+
+
+def test_91_staff_passport_photo_upload_and_private_retrieval():
+    from io import BytesIO
+    from PIL import Image
+    client.post('/login', data={'username': 'admin', 'password': 'SchoolSecure2026!'}, follow_redirects=True)
+    token = csrf()
+    image = BytesIO()
+    Image.new('RGB', (120, 160), 'darkgreen').save(image, format='PNG')
+    image.seek(0)
+    response = client.post('/modules/staff/new', data={
+        '_csrf': token, 'full_name': 'Photo Staff', 'position': 'Teacher', 'employment_status': 'Active',
+        'passport_photo': (image, 'staff.png')
+    }, content_type='multipart/form-data', follow_redirects=True)
+    assert response.status_code == 200
+    with school_app.app.app_context():
+        row = school_app.db().execute("SELECT payload_json FROM school_records WHERE module_key='staff' ORDER BY id DESC LIMIT 1").fetchone()
+        payload = __import__('json').loads(row['payload_json'])
+        assert payload['passport_photo_path'].startswith('passport_photos/staff/')
+    photo = client.get('/private/passport/' + payload['passport_photo_path'])
+    assert photo.status_code == 200
+    assert photo.mimetype == 'image/jpeg'
+
+
+def test_92_student_directory_search_and_dropdown_selection():
+    client.post('/login', data={'username': 'admin', 'password': 'SchoolSecure2026!'}, follow_redirects=True)
+    response = client.get('/students?q=KGI-TEST-0001')
+    assert response.status_code == 200
+    assert b'Ama Mensah' in response.data
+    with school_app.app.app_context():
+        student = school_app.db().execute("SELECT id FROM students WHERE admission_no='KGI-TEST-0001'").fetchone()
+        assert student
+    response = client.get(f'/students?student_id={student["id"]}')
+    assert response.status_code == 200
+    assert b'Ama Mensah' in response.data
+
+
+def test_93_staff_directory_search_includes_records_beyond_500():
+    client.post('/login', data={'username': 'admin', 'password': 'SchoolSecure2026!'}, follow_redirects=True)
+    with school_app.app.app_context():
+        conn = school_app.db()
+        conn.execute("INSERT INTO school_records(module_key,title,payload_json,status,created_by,updated_by) VALUES('staff','Older Searchable Staff','{\"full_name\":\"Older Searchable Staff\",\"staff_number\":\"KGI-STAFF-OLD-001\"}','Active',1,1)")
+        for i in range(505):
+            conn.execute("INSERT INTO school_records(module_key,title,payload_json,status,created_by,updated_by) VALUES('staff',?,?, 'Active',1,1)", (f'Bulk Staff {i:03d}', __import__('json').dumps({'full_name': f'Bulk Staff {i:03d}', 'staff_number': f'KGI-BULK-{i:03d}'})))
+        conn.commit()
+    response = client.get('/modules/staff?q=KGI-STAFF-OLD-001')
+    assert response.status_code == 200
+    assert b'Older Searchable Staff' in response.data
+    response = client.get('/modules/staff?record_id=1')
+    assert response.status_code == 200
