@@ -1,0 +1,55 @@
+# Test report
+
+Date prepared: 2026-10-29
+
+## Checks completed during packaging
+- Python source compilation completed without syntax errors.
+- The source requirements document was reviewed and mapped in FEATURE_STATUS.md.
+- Database-backed module routes, field validation and class-scoped register rules were added.
+- Test cases cover initial password rotation, core pages, student creation/exports, unauthenticated access, module record persistence and restricted-register access.
+
+## Checks not completed
+- The Flask runtime suite was not executed. Flask is not installed in the build environment, and package installation failed because network name resolution was unavailable.
+- Browser rendering, mobile/tablet layout, end-to-end financial calculations, cross-role access testing, backup restoration, external integrations and production deployment were not verified.
+- Static compilation does not prove that every route, template, database workflow or security control works at runtime.
+
+## Required next steps
+In an environment with package installation available:
+1. Create and activate a clean virtual environment.
+2. Run `pip install -r requirements.txt`.
+3. Run `pytest -q` and resolve every failure.
+4. Test every role against permitted and forbidden routes, including direct URLs and exports.
+5. Test timetable overlaps, duplicate attendance, score validation and record edits.
+6. Verify SQL backup restoration into a clean database.
+7. Conduct browser testing on desktop, tablet and mobile.
+8. Conduct independent security and school staff acceptance reviews using synthetic data.
+
+No production-readiness claim is made by this report.
+
+
+## Audit update, 2026-10-29
+
+- `python -m py_compile app.py tests/test_app.py`: passed.
+- Jinja template parsing: passed for all 21 HTML templates.
+- Automated runtime tests: not executed successfully. Flask and Werkzeug are missing from the environment and package installation failed because the package index could not be reached.
+- Added a parent portal smoke test for linked-student access and blocked administration routes. This test is written but not runtime-verified.
+- Production readiness remains unverified. Install dependencies in a network-enabled environment, run `pytest -q`, and complete the deployment security checklist before entering real records.
+
+
+## Follow-up audit update, 2026-10-29
+
+Implemented in source after the prior package:
+- Fee invoice creation with discount validation and computed outstanding balance, plus invoice-linked payment recording.
+- Multi-child parent accounts with school-managed child links and portal selection scoped to linked student IDs.
+- Academic report-card summary grouped by subject, academic year and term, with default percentage bands. These bands are not school-approved until management confirms them.
+- Admissions conversion for accepted applicants with a duplicate check and creation of enrolment history.
+- Private document upload and authorised download routes with extension checks, an 8 MB request limit and storage outside the public static directory.
+- Timetable conflict checks for class, teacher and room within the same day, term and academic year.
+- Added automated tests for multi-child isolation and invoice payment/balance behavior.
+
+Static verification after these changes:
+- Python compilation passed for app.py and tests/test_app.py.
+- Jinja parsing passed for all 26 HTML templates.
+- Extracted database creation SQL executed successfully in an isolated SQLite database and required tables were present.
+
+Runtime pytest, browser acceptance tests and penetration/security tests remain unverified because Flask and Werkzeug are unavailable in this build environment and package downloads are blocked. Do not use this release with real school records until these tests pass in a properly provisioned environment.
