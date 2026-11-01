@@ -1,4 +1,4 @@
-"""Smoke and security tests for Kings Gate School Management System.
+"""Smoke and security tests for Kings Gate International School Management System.
 Run with: pytest -q
 """
 import os
@@ -101,13 +101,18 @@ def test_40_module_routes_are_database_backed_and_role_protected():
     with school_app.app.app_context():
         row = school_app.db().execute("SELECT COUNT(*) FROM school_records WHERE module_key='attendance'").fetchone()[0]
         assert row == 1
-    # A non-admin role must not access a restricted welfare register.
-    with client.session_transaction() as sess:
-        uid = sess.get('user_id')
+    # A non-admin role must not access a restricted welfare register. Use a separate
+    # teacher account and client; never demote the shared admin account, because later
+    # tests sign in as admin.
+    teacher_client = school_app.app.test_client()
     with school_app.app.app_context():
-        school_app.db().execute("UPDATE users SET role='Class Teacher',assigned_class='Primary 1' WHERE id=?", (uid,))
-        school_app.db().commit()
-    assert client.get('/modules/welfare').status_code == 403
+        conn = school_app.db()
+        conn.execute("INSERT OR IGNORE INTO users(username,password_hash,full_name,role,assigned_class,active,must_change_password) VALUES(?,?,?,?,?,1,0)",
+                     ('class_teacher_40', school_app.generate_password_hash('TeacherSecure2026!'), 'Class Teacher', 'Class Teacher', 'Primary 1'))
+        conn.commit()
+    teacher_client.post('/login', data={'username': 'class_teacher_40', 'password': 'TeacherSecure2026!'}, follow_redirects=True)
+    assert teacher_client.get('/modules/welfare').status_code == 403
+    assert teacher_client.get('/modules/attendance').status_code == 200
 
 
 def test_50_parent_portal_is_linked_to_one_student_only():
@@ -277,3 +282,231 @@ def test_93_staff_directory_search_includes_records_beyond_500():
     assert b'Older Searchable Staff' in response.data
     response = client.get('/modules/staff?record_id=1')
     assert response.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Regression tests added in version 12
+# ---------------------------------------------------------------------------
+import json
+from datetime import date
+
+
+def admin_client():
+    c = school_app.app.test_client()
+    c.post('/login', data={'username': 'admin', 'password': 'SchoolSecure2026!'}, follow_redirects=True)
+    return c
+
+
+def _token(c):
+    with c.session_transaction() as sess:
+        return sess.get('csrf')
+
+
+def test_94_admin_account_is_still_an_administrator():
+    # Guards against any test demoting the shared admin account again.
+    with school_app.app.app_context():
+        assert school_app.db().execute("SELECT role FROM users WHERE username='admin'").fetchone()['role'] == 'Administrator'
+
+
+def test_95_dashboard_numbers_match_the_database():
+    with school_app.app.app_context():
+        conn = school_app.db()
+        p2 = conn.execute("SELECT id FROM classes WHERE name='Primary 2'").fetchone()['id']
+        today = date.today().isoformat()
+        rows = [('KGI-DASH-1', 'Dash', 'One', 'Male', p2, 'Active'), ('KGI-DASH-2', 'Dash', 'Two', 'Female', p2, 'Active'),
+                ('KGI-DASH-3', 'Dash', 'Three', 'Other', p2, 'Active'), ('KGI-DASH-4', 'Dash', 'Four', None, None, 'Active'),
+                ('KGI-DASH-5', 'Dash', 'Five', 'Male', p2, 'Withdrawn')]
+        for adm, f, l, g, cid, st in rows:
+            conn.execute('INSERT INTO students(admission_no,first_name,last_name,gender,admission_date,class_id,status) VALUES(?,?,?,?,?,?,?)', (adm, f, l, g, today, cid, st))
+        conn.commit()
+        total = conn.execute('SELECT COUNT(*) FROM students').fetchone()[0]
+        active = conn.execute("SELECT COUNT(*) FROM students WHERE status='Active'").fetchone()[0]
+        p2_active = conn.execute("SELECT COUNT(*) FROM students WHERE status='Active' AND class_id=?", (p2,)).fetchone()[0]
+    captured = {}
+    original = school_app.render_template
+    def spy(name, **ctx):
+        captured.update(ctx); return original(name, **ctx)
+    school_app.render_template = spy
+    try:
+        response = admin_client().get('/dashboard')
+    finally:
+        school_app.render_template = original
+    assert response.status_code == 200
+    assert captured['total'] == total and captured['active'] == active
+    # The class bar for Primary 2 must count the active students (it previously always showed 0).
+    assert {r['name']: r['n'] for r in captured['class_rows']}['Primary 2'] == p2_active >= 3
+    # Charts reconcile: classes (+ Unassigned) add up to Active; genders add up to Active.
+    assert sum(r['n'] for r in captured['class_rows']) == active
+    assert sum(captured['genders'].values()) == active
+    assert captured['genders']['Other'] >= 1
+    # 12 consecutive months, including empty ones, ending with the current month.
+    assert len(captured['month_rows']) == 12 and captured['month_rows'][-1]['key'] == date.today().strftime('%Y-%m')
+    assert captured['new_this_month'] == captured['month_rows'][-1]['n'] >= 5
+
+
+def test_96_classes_and_reports_pages_count_active_students():
+    c = admin_client()
+    with school_app.app.app_context():
+        expected = school_app.db().execute("SELECT COUNT(*) FROM students s JOIN classes c ON c.id=s.class_id WHERE c.name='Primary 2' AND s.status='Active'").fetchone()[0]
+    assert expected >= 3
+    page = c.get('/classes').data.decode()
+    row = page[page.index('Primary 2</b>'):]
+    assert f'<td>{expected}</td>' in row[:300]
+    report = c.get('/reports')
+    assert report.status_code == 200 and b'Unassigned' in report.data
+
+
+def test_97_librarian_and_storekeeper_land_on_a_page_they_can_open():
+    with school_app.app.app_context():
+        conn = school_app.db()
+        for name, role in (('lib_user', 'Librarian'), ('store_user', 'Storekeeper')):
+            conn.execute("INSERT OR IGNORE INTO users(username,password_hash,full_name,role,active,must_change_password) VALUES(?,?,?,?,1,0)",
+                         (name, school_app.generate_password_hash('RoleSecure2026!'), name, role))
+        conn.commit()
+    for name in ('lib_user', 'store_user'):
+        c = school_app.app.test_client()
+        c.post('/login', data={'username': name, 'password': 'RoleSecure2026!'})
+        landing = c.get('/', follow_redirects=True)
+        assert landing.status_code == 200, (name, landing.status_code)
+        assert b'Dashboard overview' not in landing.data
+
+
+def test_98_enrolling_an_accepted_applicant_creates_a_student():
+    c = admin_client(); token = _token(c)
+    response = c.post('/modules/admissions/new', data={'_csrf': token, 'applicant_name': 'Efua Applicant', 'date_of_birth': '2019-05-04',
+        'requested_class': 'Primary 1', 'guardian_name': 'Parent One', 'guardian_phone': '0244000111',
+        'application_date': date.today().isoformat(), 'application_status': 'Accepted'}, follow_redirects=True)
+    assert b'record saved' in response.data
+    with school_app.app.app_context():
+        rid = school_app.db().execute("SELECT id FROM school_records WHERE module_key='admissions' ORDER BY id DESC LIMIT 1").fetchone()['id']
+    response = c.post(f'/modules/admissions/{rid}/convert', data={'_csrf': token}, follow_redirects=True)
+    assert response.status_code == 200 and b'Applicant enrolled successfully' in response.data
+    with school_app.app.app_context():
+        assert school_app.db().execute("SELECT 1 FROM students WHERE first_name='Efua' AND last_name='Applicant'").fetchone()
+
+
+def test_99_payment_cannot_exceed_invoice_balance_and_form_keeps_input():
+    c = admin_client(); token = _token(c)
+    with school_app.app.app_context():
+        conn = school_app.db()
+        sid = conn.execute("SELECT id FROM students WHERE admission_no='KGI-DASH-1'").fetchone()['id']
+        conn.execute("INSERT INTO fee_invoices(invoice_no,student_id,academic_year,term,description,amount,discount,due_date) VALUES('KGI-INV-OVER',?,'2026/2027','Term 1','Tuition',100,0,'2026-12-01')", (sid,))
+        conn.commit()
+    response = c.post(f'/fees/new/{sid}', data={'_csrf': token, 'amount': '150', 'payment_date': date.today().isoformat(),
+        'payment_method': 'Cash', 'purpose': 'Tuition', 'invoice_no': 'KGI-INV-OVER'}, follow_redirects=True)
+    assert b'more than the outstanding balance' in response.data and b'value="150"' in response.data
+    with school_app.app.app_context():
+        assert school_app.db().execute("SELECT COUNT(*) FROM fees WHERE student_id=?", (sid,)).fetchone()[0] == 0
+    ok = c.post(f'/fees/new/{sid}', data={'_csrf': token, 'amount': '100', 'payment_date': date.today().isoformat(),
+        'payment_method': 'Cash', 'purpose': 'Tuition', 'invoice_no': 'KGI-INV-OVER'}, follow_redirects=True)
+    assert b'Payment recorded' in ok.data
+    page = c.get('/invoices?q=KGI-INV-OVER').data.decode()
+    assert 'GH₵ 0.00' in page
+
+
+def test_100_exports_respect_the_selected_student():
+    c = admin_client()
+    with school_app.app.app_context():
+        sid = school_app.db().execute("SELECT id FROM students WHERE admission_no='KGI-DASH-2'").fetchone()['id']
+    body = c.get(f'/export/students.csv?student_id={sid}').data.decode('utf-8-sig')
+    assert 'KGI-DASH-2' in body and 'KGI-DASH-1' not in body
+
+
+def test_101_student_form_keeps_input_after_a_validation_error():
+    c = admin_client(); token = _token(c)
+    response = c.post('/students/new', data={'_csrf': token, 'admission_no': 'KGI-KEEP-1', 'first_name': 'Keepme', 'last_name': 'Please',
+        'admission_date': 'not-a-date', 'guardian_name': 'Typed Guardian'}, follow_redirects=True)
+    assert b'Enter a valid admission date' in response.data
+    assert b'value="Keepme"' in response.data and b'Typed Guardian' in response.data
+
+
+def test_102_login_page_shows_the_whole_crest_and_layout_styles_exist():
+    page = school_app.app.test_client().get('/login').data.decode()
+    assert 'school-poster' in page and 'Kings Gate' in page and 'Memorial School' not in page
+    css = (Path(__file__).resolve().parents[1] / 'static' / 'style.css').read_text(encoding='utf-8')
+    for selector in ('.filter-bar', '.narrow', '.login-poster'):
+        assert selector in css
+
+
+def test_103_dashboard_attendance_and_fees_are_accurate_and_capped_at_today():
+    from datetime import date, timedelta
+    today = date.today()
+    with school_app.app.app_context():
+        conn = school_app.db()
+        sid = conn.execute("SELECT id FROM students WHERE status='Active' LIMIT 1").fetchone()['id']
+        for n, (d, amt) in enumerate([(today, 40), (today.replace(day=1), 10), (today + timedelta(days=3), 999)]):
+            conn.execute("INSERT INTO fees(receipt_no,student_id,amount,payment_date,payment_method,purpose,received_by) VALUES(?,?,?,?,?,?,?)",
+                         (f'KGI-T103-{n}', sid, amt, d.isoformat(), 'Cash', 'Test', 'Test'))
+        for status in ('Present', 'Late', 'Absent'):
+            payload = json.dumps({'student_id': str(sid), 'class_name': 'Primary 1', 'event_date': today.isoformat(), 'attendance_status': status})
+            conn.execute("INSERT INTO school_records(module_key,title,payload_json,student_id,class_name,event_date,status) VALUES('attendance','Student Attendance',?,?,?,?,?)",
+                         (payload, sid, 'Primary 1', today.isoformat(), status))
+        conn.commit()
+        expected = conn.execute("SELECT COALESCE(SUM(amount),0) FROM fees WHERE payment_date>=? AND payment_date<=?", (today.replace(day=1).isoformat(), today.isoformat())).fetchone()[0]
+    captured = {}
+    original = school_app.render_template
+    def spy(name, **ctx):
+        captured.update(ctx); return original(name, **ctx)
+    school_app.render_template = spy
+    try:
+        page = admin_client().get('/dashboard')
+    finally:
+        school_app.render_template = original
+    assert page.status_code == 200
+    assert captured['fees_month'] == expected and 999 not in (captured['fees_month'],) and captured['fees_month'] >= 50
+    assert captured['attendance_today'] >= 3 and captured['present_today'] >= 2
+    assert b'Fees collected' in page.data
+
+
+def test_104_teacher_dashboard_hides_fees_and_scopes_attendance():
+    with school_app.app.app_context():
+        conn = school_app.db()
+        conn.execute("INSERT OR IGNORE INTO users(username,password_hash,full_name,role,assigned_class,active,must_change_password) VALUES(?,?,?,?,?,1,0)",
+                     ('class_teacher_40', school_app.generate_password_hash('TeacherSecure2026!'), 'Class Teacher', 'Class Teacher', 'Primary 1'))
+        conn.commit()
+    c = school_app.app.test_client()
+    c.post('/login', data={'username': 'class_teacher_40', 'password': 'TeacherSecure2026!'})
+    captured = {}
+    original = school_app.render_template
+    def spy(name, **ctx):
+        captured.update(ctx); return original(name, **ctx)
+    school_app.render_template = spy
+    try:
+        page = c.get('/dashboard')
+    finally:
+        school_app.render_template = original
+    assert page.status_code == 200
+    assert captured['show_fees'] is False and captured['fees_month'] is None and b'Fees collected' not in page.data
+    assert captured['attendance_today'] >= 3
+    with school_app.app.app_context():
+        conn = school_app.db()
+        conn.execute("INSERT INTO school_records(module_key,title,payload_json,class_name,event_date,status) VALUES('attendance','Student Attendance','{}','Primary 6',date('now'),'Present')")
+        conn.commit()
+    captured.clear(); school_app.render_template = spy
+    try:
+        c.get('/dashboard')
+    finally:
+        school_app.render_template = original
+    with school_app.app.app_context():
+        conn = school_app.db()
+        own = conn.execute("SELECT COUNT(*) FROM school_records WHERE module_key='attendance' AND event_date=date('now') AND class_name='Primary 1'").fetchone()[0]
+        everyone = conn.execute("SELECT COUNT(*) FROM school_records WHERE module_key='attendance' AND event_date=date('now')").fetchone()[0]
+    assert own < everyone, 'test data must include another class'
+    assert captured['attendance_today'] == own
+
+
+def test_105_generated_numbers_use_the_school_code_not_another_schools_initials():
+    with school_app.app.app_context():
+        assert school_app.SCHOOL_CODE == 'KGI'
+        assert school_app.make_admission_no().startswith('KGI-')
+    c = admin_client()
+    assert b'value="KGI-' in c.get('/students/new').data
+
+
+def test_106_assets_are_light_and_free_of_other_school_branding():
+    root = Path(__file__).resolve().parents[1]
+    for name in ('school-poster.jpg', 'school-poster-crop.jpg'):
+        assert (root / 'static' / name).stat().st_size < 1_500_000
+    for p in list((root / 'templates').glob('*.html')) + [root / 'static' / 'style.css', root / 'app.py']:
+        text = p.read_text(encoding='utf-8')
+        assert 'Connolly' not in text and 'FJC-' not in text and 'CONNOLLY' not in text, p.name

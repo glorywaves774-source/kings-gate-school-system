@@ -34,3 +34,7 @@ After acceptance testing, add the school's domain in Render's custom-domain sett
 - Render's persistent disk is a paid feature. A free ephemeral filesystem must not be used for the school database or uploads.
 - External SMS, email and mobile-money services are not active until real provider accounts, credentials, and end-to-end tests are configured.
 - Deployment configuration does not prove application workflows or permissions are secure. Run the complete automated test suite and school acceptance checklist before using real student, health, safeguarding, or financial records.
+
+## Install as an app
+
+Once the site is online with HTTPS, staff and parents can install it on their phones and computers. See `INSTALL_AS_APP.md`.

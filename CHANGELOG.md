@@ -1,3 +1,70 @@
+# Version 14.2 - install as an app
+
+- The system can now be installed on phones, tablets and computers from the online address (home-screen icon, own window). See `INSTALL_AS_APP.md`.
+- Each school has its own app name, colours and icon.
+- Only public files (colours, icons, scripts) are kept on the device. Student, fee and staff pages are never stored; signing in, security and backups are unchanged.
+- Shows a friendly offline page when there is no internet.
+
+# Version 14.1 - daily backup by e-mail
+
+- The daily database backup can be e-mailed (default address glorywaves774@gmail.com) as an AES-256 password-protected zip. Needs `BACKUP_EMAIL_TO`, `BACKUP_ZIP_PASSWORD` and the SMTP settings. Integrations page shows status and has a "Send a backup now" button. Adds the `pyzipper` dependency.
+
+# Version 5 - security and reliability pass
+
+- Dependency fix: Pillow upgraded to 13 (earlier versions had many published vulnerabilities); test tools moved to `requirements-dev.txt`.
+- Hardening, backups and error pages as listed under "Version 5 hardening" in SECURITY_CHECKLIST.md.
+- Code cleaned: unused imports and variables removed, inline scripts replaced by `static/app.js`, tests tidied.
+
+# Version 13 - features brought over from the Fr. Joseph Connolly edition
+
+Everything below was added to the Kings Gate system. Kings Gate keeps its own name, purple look, poster login page and admission/receipt prefix (KGI). 58 automated tests pass.
+
+## Subject teachers
+- Subject Teachers can see and enter information for **JHS 1, JHS 2 and JHS 3** (students, attendance, assessments, timetable, report cards, transcripts, reports) without an assigned class. Other classes stay closed to them. Class teachers and general teachers remain limited to their own class.
+
+## Fixed
+- The **Users page crashed (HTTP 500)** once a parent account existed. Fixed.
+- The menu now scrolls on short screens so every link and Sign out stay reachable.
+- The dashboard now also shows **attendance marked today** and **fees collected this month** (fees only for Administrator, Proprietor and Headteacher).
+
+## Added
+- **Staff leave** with balances; **payroll** with SSNIT, payslips and a monthly summary.
+- **Fee structures**, one-click **invoice generation**, **scholarships**, **refunds**, **fee arrears** (CSV) and a **cashbook**.
+- **Academic terms**, configurable **grading scale**, class positions and remarks on report cards, printable **transcripts**.
+- **Library** open loans, overdue list with fines and printable notice; **absence alerts**; printable **class timetable**.
+- **Admissions** status history and printable offer letter; **backup restore** screen.
+- **SMS (Arkesel)**, **email (SMTP)** and **mobile money (Paystack)**: Integrations page, Send messages, Message log, receipt SMS, SMS on absence alerts, parent portal payments with a verified webhook, and a Mobile money list. All off until configured; see INTEGRATIONS_SETUP.md. Tested with simulated providers only.
+
+# Version 12 - assessment and corrections
+
+Found by actually running the application and tests for the first time (earlier versions were only statically checked).
+
+## Defects fixed
+- **Dashboard: every class bar showed 0.** SQL used `s.status="Active"`; SQLite reads a double-quoted word as a column name first, and matched `classes.active`. Fixed on the dashboard, Classes page and Reports page (single-quoted literals everywhere).
+- **Dashboard accuracy.** Gender now reports active students and includes "Other"; students without a class appear as "Unassigned" so the class chart always adds up to the Active total; admissions trend shows all 12 months (empty months as 0) and ignores future-dated records; the "this month" figure matches the chart.
+- **Enrolling an accepted applicant crashed** (broken quotes collapsed the duplicate-check SQL). Fixed.
+- **Librarian and Storekeeper were sent to a 403 page** after sign-in and saw a Dashboard link they could not open. Each role now lands on a page it may open.
+- **Exports ignored the selected student** (CSV, Excel, PDF). Fixed.
+- **Payments could exceed an invoice balance**, which the balance column then hid by clamping to zero. Over-payments are now rejected with the remaining balance shown; the typed purpose is kept in notes.
+- Fees page total now also shows the total for the current search.
+- Reports: added an Unassigned row, an Other/not-recorded column and a totals row.
+- Parent/student portal: attendance and results no longer share one 100-row limit; timetable subject column now reads the correct field.
+- Student, payment and register forms keep what was typed after a validation error.
+- Duplicate "Export CSV" button removed from the student directory.
+- Test suite: `test_40` permanently demoted the shared admin account, causing three later tests to fail with 403. It now uses its own teacher account.
+
+## Pictures
+- Login page showed the school poster cropped to a 155px strip. The full poster is now shown uncropped (click to open full size).
+- Passport photos are larger (profile 96px, forms 132x160px) and also appear in the student list, dashboard and payment form.
+
+## Fonts and legibility
+- Base text 16px; table text 15px; smallest text 12-13px (previously 9-11px in places).
+- Pale greys (contrast below 3:1) replaced with #5f5669 or darker (6:1 on white); the sidebar "Change password" link was unreadable purple-on-dark and is now gold.
+- Added missing styles for `.filter-bar` and `.narrow`, removed duplicate `.form-grid`/`.form-panel` rules that double-indented forms, added keyboard focus outlines.
+
+## Tests
+- 22 tests now pass (`pytest -q`), including regression tests for each defect above.
+
 # Version 11
 - Increased interface typography slightly across navigation, page headings, body text, tables, form labels, controls, and supporting text.
 - Kept mobile sizing responsive and adjusted compact mobile navigation separately.

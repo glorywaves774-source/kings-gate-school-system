@@ -19,9 +19,15 @@ services:
         value: /var/data/school.db
       - key: SCHOOL_UPLOAD_DIR
         value: /var/data/private_uploads
+      - key: SCHOOL_BACKUP_DIR
+        value: /var/data/backups
       - key: SECRET_KEY
         generateValue: true
       - key: ADMIN_INITIAL_USERNAME
         value: admin
       - key: ADMIN_INITIAL_PASSWORD
+        sync: false
+      - key: BACKUP_EMAIL_TO
+        value: glorywaves774@gmail.com
+      - key: BACKUP_ZIP_PASSWORD
         sync: false

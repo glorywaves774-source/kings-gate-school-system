@@ -1,3 +1,7 @@
+# Version 13 run
+
+58 automated tests pass (`python -m pytest -q`), including the subject-teacher JHS 1-3 access tests and the SMS/email/mobile-money tests with a simulated provider. Live provider connections are untested.
+
 # Test report
 
 Date prepared: 2026-10-29
@@ -77,3 +81,11 @@ Static checks completed: Python compilation for `app.py` and `tests/test_app.py`
 - `pytest -q`: blocked during collection by `ModuleNotFoundError: No module named 'flask'`. No application tests executed.
 - Static review found that staff lookup inherited a 500-record limit. Updated the staff directory query to include all staff records and added regression tests for older records.
 - Live HTTP, database migration, authentication, role isolation, image upload/display, and Render persistence remain unverified. Install requirements and run the complete test suite in a staging environment before production use.
+
+
+## Version 12 run (2026-10-30, executed with Flask 3.1 / Python 3)
+- `pytest -q`: 22 passed.
+- Crawled every reachable page as Administrator (317 URLs): no 4xx/5xx responses.
+- CSV import preview and confirm, XLSX/PDF/CSV exports and register CSV export: working.
+- Screenshots reviewed at 1366px and 390px widths for login, dashboard, students, invoices, forms and profile.
+- Still not verified: other roles through a browser, Render deployment and persistence, restore from backup, penetration testing.

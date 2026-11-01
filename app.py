@@ -1,21 +1,57 @@
 import os, io, csv, sqlite3, secrets, time, re, math, json, mimetypes, uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, flash, session, g, make_response, abort, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
-from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.exceptions import HTTPException
+from urllib.parse import urlparse
+import hashlib, logging
+import integrations as INT
+import io as _io
+import threading
+import pyzipper
 from PIL import Image, ImageOps, UnidentifiedImageError
+Image.MAX_IMAGE_PIXELS = 40_000_000  # refuse decompression bombs
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.environ.get('SCHOOL_DB', os.path.join(BASE_DIR, 'school.db'))
 app = Flask(__name__)
-configured_secret=os.environ.get('SECRET_KEY')
-if os.environ.get('APP_ENV','').lower()=='production' and not configured_secret:
-    raise RuntimeError('SECRET_KEY must be configured when APP_ENV=production.')
-app.secret_key = configured_secret or secrets.token_hex(32)
-app.config.update(MAX_CONTENT_LENGTH=8 * 1024 * 1024, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE', '0') == '1', PERMANENT_SESSION_LIFETIME=1800)
+IS_PRODUCTION = os.environ.get('APP_ENV', '').lower() == 'production'
+if IS_PRODUCTION and os.environ.get('FLASK_DEBUG') == '1':
+    raise RuntimeError('Debug mode must never be switched on in production.')
+
+
+def _secret_key():
+    """SECRET_KEY from the environment. Outside production a random key is created once and kept beside the
+    database, so everyone is not signed out every time the program restarts."""
+    configured = os.environ.get('SECRET_KEY', '').strip()
+    if IS_PRODUCTION:
+        if len(configured) < 32: raise RuntimeError('SECRET_KEY must be set to at least 32 random characters when APP_ENV=production.')
+        return configured
+    if configured: return configured
+    path = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), '.secret_key')
+    try:
+        with open(path, encoding='utf-8') as fh:
+            value = fh.read().strip()
+        if len(value) >= 32: return value
+    except OSError: pass
+    value = secrets.token_hex(32)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh: fh.write(value)
+    except OSError: pass
+    return value
+
+
+app.secret_key = _secret_key()
+app.config.update(MAX_CONTENT_LENGTH=8 * 1024 * 1024, SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
+                  SESSION_COOKIE_SECURE=(os.environ.get('COOKIE_SECURE', '1' if IS_PRODUCTION else '0') == '1'), PERMANENT_SESSION_LIFETIME=1800)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
 app.config['TEMPLATES_AUTO_RELOAD'] = False
+
+from pwa import register_pwa  # noqa: E402
+PWA_ENDPOINTS = register_pwa(app, name='Kings Gate International School', short_name='Kings Gate', theme='#50106e', background='#f7f6fa', description='School management system for Kings Gate International School.')
 
 ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Class Teacher','Subject Teacher','Accountant','Admissions Officer','Librarian','Storekeeper','Parent/Guardian','Student']
 
@@ -32,6 +68,7 @@ def db():
         g.db.execute('PRAGMA busy_timeout = 15000')
         g.db.row_factory = sqlite3.Row
         g.db.execute('PRAGMA foreign_keys = ON')
+        g.db.execute('PRAGMA synchronous = NORMAL')
     return g.db
 
 @app.teardown_appcontext
@@ -41,7 +78,9 @@ def close_db(_=None):
 
 
 def init_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    try: conn.execute('PRAGMA journal_mode = WAL')  # readers never block the writer; safer against power cuts
+    except sqlite3.DatabaseError: pass
     conn.execute('PRAGMA foreign_keys = ON')
     conn.executescript('''
     CREATE TABLE IF NOT EXISTS users (
@@ -102,6 +141,20 @@ def init_db():
     );
     CREATE TABLE IF NOT EXISTS login_attempts (username TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, locked_until REAL NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS import_batches (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), rows_json TEXT NOT NULL, errors_json TEXT NOT NULL, created_at REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS admission_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, record_id INTEGER NOT NULL, status TEXT NOT NULL, previous_status TEXT,
+      changed_by INTEGER, notes TEXT DEFAULT '', changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS message_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, recipient TEXT NOT NULL, subject TEXT DEFAULT '', body TEXT DEFAULT '',
+      status TEXT NOT NULL, provider_ref TEXT DEFAULT '', error TEXT DEFAULT '', student_id INTEGER, sent_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS momo_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL UNIQUE, student_id INTEGER NOT NULL REFERENCES students(id), invoice_no TEXT NOT NULL,
+      amount REAL NOT NULL, phone TEXT NOT NULL, network TEXT NOT NULL, status TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'paystack',
+      message TEXT DEFAULT '', initiated_by INTEGER, fee_id INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
     CREATE TABLE IF NOT EXISTS audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER REFERENCES users(id),
       action TEXT NOT NULL, entity TEXT, entity_id INTEGER, details TEXT,
@@ -159,16 +212,51 @@ def init_db():
     conn.commit(); conn.close()
 
 
+SCHOOL_CODE=''.join(ch for ch in os.environ.get('SCHOOL_CODE','KGI').upper() if ch.isalnum()) or 'KGI'
+DASHBOARD_ROLES={'Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher'}
+
+def home_url(user=None):
+    """Landing page that each role is actually permitted to open."""
+    user=user if user is not None else current_user()
+    if not user: return url_for('login')
+    role=user['role']
+    if role in {'Parent/Guardian','Student'}: return url_for('portal')
+    if role=='Accountant': return url_for('fees_directory')
+    if role in DASHBOARD_ROLES: return url_for('dashboard')
+    if role=='Librarian': return url_for('module_list',key='library')
+    if role=='Storekeeper': return url_for('module_list',key='inventory')
+    return url_for('module_list',key='calendar')
+
+def _pw_fingerprint(password_hash):
+    return hashlib.sha256(('fp:' + str(password_hash)).encode('utf-8')).hexdigest()[:20]
+
+
 def current_user():
     if 'user' not in g:
         uid = session.get('user_id')
-        g.user = db().execute('SELECT * FROM users WHERE id=? AND active=1', (uid,)).fetchone() if uid else None
+        user = db().execute('SELECT * FROM users WHERE id=? AND active=1', (uid,)).fetchone() if uid else None
+        # A changed password ends every older session for that account.
+        if user is not None and session.get('pwv') != _pw_fingerprint(user['password_hash']):
+            user = None; session.clear()
+        g.user = user
     return g.get('user')
 
 @app.context_processor
 def inject_globals():
-    return {'current_user': current_user(), 'school_name': 'Kings Gate International School', 'today': date.today().isoformat()}
+    return {'home_url': home_url, 'current_user': current_user(), 'school_name': 'Kings Gate International School', 'today': date.today().isoformat()}
 
+
+TEACHER_ROLES={'Class Teacher','Subject Teacher','Teacher'}
+SUBJECT_TEACHER_CLASSES=['JHS 1','JHS 2','JHS 3']
+def class_scope(user):
+    """Class names a signed-in teacher may work in, or None when the user is not class-limited.
+    Class and general teachers: their assigned class. Subject teachers: JHS 1, JHS 2 and JHS 3 (plus any assigned class)."""
+    if not user or user['role'] not in TEACHER_ROLES: return None
+    names=[user['assigned_class']] if user['assigned_class'] else []
+    if user['role']=='Subject Teacher':
+        names+=[c for c in SUBJECT_TEACHER_CLASSES if c not in names]
+    return names
+def _in(names): return '('+','.join('?'*len(names))+')'
 
 def login_required(fn):
     @wraps(fn)
@@ -201,16 +289,18 @@ def audit(action, entity=None, entity_id=None, details=''):
 def make_admission_no():
     year = date.today().year
     # Find the next unused sequence instead of relying on COUNT(), which breaks after deletions/imports.
-    rows = db().execute("SELECT admission_no FROM students WHERE admission_no LIKE ?", (f'KGI-{year}-%',)).fetchall()
+    rows = db().execute("SELECT admission_no FROM students WHERE admission_no LIKE ?", (f'{SCHOOL_CODE}-{year}-%',)).fetchall()
     used = {r['admission_no'] for r in rows}
     n = 1
-    while f'KGI-{year}-{n:04d}' in used:
+    while f'{SCHOOL_CODE}-{year}-{n:04d}' in used:
         n += 1
-    return f'KGI-{year}-{n:04d}'
+    return f'{SCHOOL_CODE}-{year}-{n:04d}'
 
 @app.route('/')
 def index():
-    return redirect(url_for('portal') if current_user() and current_user()['role'] in {'Parent/Guardian','Student'} else (url_for('fees_directory') if current_user() and current_user()['role']=='Accountant' else (url_for('dashboard') if current_user() else url_for('login'))))
+    return redirect(home_url())
+
+_DUMMY_HASH = generate_password_hash(secrets.token_hex(16))
 
 @app.route('/login', methods=['GET','POST'])
 def login():
@@ -223,11 +313,14 @@ def login():
             flash('Too many sign-in attempts. Wait 15 minutes before trying again.', 'error')
             return render_template('login.html'), 429
         user = conn.execute('SELECT * FROM users WHERE username=? AND active=1', (username,)).fetchone()
-        if user and check_password_hash(user['password_hash'], request.form.get('password','')):
+        supplied_password = request.form.get('password', '')[:1024]
+        # Always check a hash so the response time does not reveal whether a username exists.
+        password_ok = check_password_hash(user['password_hash'] if user else _DUMMY_HASH, supplied_password)
+        if user and password_ok:
             conn.execute('DELETE FROM login_attempts WHERE username=?', (username,)); conn.commit()
-            session.clear(); session.permanent = True; session['user_id'] = user['id']; session['csrf'] = secrets.token_hex(32)
+            session.clear(); session.permanent = True; session['user_id'] = user['id']; session['pwv'] = _pw_fingerprint(user['password_hash']); session['csrf'] = secrets.token_hex(32)
             audit('login','user',user['id'],'Successful sign-in')
-            return redirect(url_for('change_password') if user['must_change_password'] else (url_for('portal') if user['role'] in {'Parent/Guardian','Student'} else (url_for('fees_directory') if user['role']=='Accountant' else url_for('dashboard'))))
+            return redirect(url_for('change_password') if user['must_change_password'] else home_url(user))
         attempts = (attempt['attempts'] if attempt and attempt['locked_until'] <= now else 0) + 1
         locked_until = now + 900 if attempts >= 5 else 0
         conn.execute('INSERT INTO login_attempts(username,attempts,locked_until) VALUES(?,?,?) ON CONFLICT(username) DO UPDATE SET attempts=excluded.attempts, locked_until=excluded.locked_until', (username, attempts, locked_until)); conn.commit()
@@ -241,12 +334,12 @@ def logout():
 
 @app.before_request
 def enforce_password_rotation():
-    if request.endpoint not in {'login','change_password','logout','static'} and current_user() and current_user()['must_change_password']:
+    if request.endpoint not in ({'login','change_password','logout','static'} | PWA_ENDPOINTS) and current_user() and current_user()['must_change_password']:
         return redirect(url_for('change_password'))
 
 @app.before_request
 def csrf_guard():
-    if request.method == 'POST' and request.endpoint not in ('login',):
+    if request.method == 'POST' and request.endpoint not in ('login','paystack_webhook'):
         token = session.get('csrf')
         supplied = request.form.get('_csrf','')
         if not token or not secrets.compare_digest(token, supplied):
@@ -257,34 +350,66 @@ def csrf_context():
     return {'csrf_token': session.get('csrf','')}
 
 @app.route('/dashboard')
-@roles_required('Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher')
+@roles_required(*sorted(DASHBOARD_ROLES))
 def dashboard():
     conn = db(); user = current_user()
-    where, params = '', []
-    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        if not user['assigned_class']:
-            abort(403)
-        where = ' WHERE c.name=?'; params = [user['assigned_class']]
-    total = conn.execute('SELECT COUNT(*) FROM students s LEFT JOIN classes c ON c.id=s.class_id'+where, params).fetchone()[0]
-    def count_status(status):
-        sql = 'SELECT COUNT(*) FROM students s LEFT JOIN classes c ON c.id=s.class_id' + (where + ' AND ' if where else ' WHERE ') + 's.status=?'
-        return conn.execute(sql, params+[status]).fetchone()[0]
-    active = count_status('Active'); transferred = count_status('Transferred'); withdrawn = count_status('Withdrawn'); graduated = count_status('Graduated')
-    gender_rows = conn.execute('SELECT gender, COUNT(*) n FROM students s LEFT JOIN classes c ON c.id=s.class_id'+where+' GROUP BY gender', params).fetchall()
-    genders = {r['gender'] or 'Unspecified':r['n'] for r in gender_rows}
-    class_rows = conn.execute('SELECT c.id, c.name, COUNT(s.id) n FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status="Active" WHERE c.active=1 GROUP BY c.id ORDER BY c.id').fetchall()
-    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        class_rows = [r for r in class_rows if r['name'] == user['assigned_class']]
-    month_sql="SELECT substr(s.admission_date,1,7) month, COUNT(*) n FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.admission_date >= date('now','-11 months','start of month')"
-    month_params=[]
-    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        month_sql+=' AND c.name=?'; month_params.append(user['assigned_class'])
-    month_sql+=' GROUP BY month ORDER BY month'
-    month_rows=conn.execute(month_sql,month_params).fetchall()
-    recent = conn.execute('SELECT s.*, c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id'+where+' ORDER BY s.created_at DESC LIMIT 8', params).fetchall()
+    scope = class_scope(user); scoped = scope is not None
+    if scoped and not scope:
+        abort(403)
+    scope_sql = f' AND c.name IN {_in(scope)}' if scoped else ''
+    scope_args = list(scope) if scoped else []
+    base = 'FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1' + scope_sql
+    today = date.today()
+
+    total = conn.execute('SELECT COUNT(*) ' + base, scope_args).fetchone()[0]
+    status_counts = {r['status']: r['n'] for r in conn.execute('SELECT s.status status, COUNT(*) n ' + base + ' GROUP BY s.status', scope_args)}
+    active = status_counts.get('Active', 0)
+    transferred = status_counts.get('Transferred', 0)
+    withdrawn = status_counts.get('Withdrawn', 0)
+    graduated = status_counts.get('Graduated', 0)
+
+    # Gender is reported for ACTIVE students so it reconciles with the Active card and the class chart.
+    genders = {'Male': 0, 'Female': 0, 'Other': 0, 'Unspecified': 0}
+    for r in conn.execute("SELECT COALESCE(NULLIF(s.gender,''),'Unspecified') g, COUNT(*) n " + base + " AND s.status='Active' GROUP BY g", scope_args):
+        genders[r['g'] if r['g'] in genders else 'Other'] += r['n']
+
+    # Active enrolment per class. Anything not in a listed class is shown as Unassigned so the chart always adds up to Active.
+    class_rows = [dict(r) for r in conn.execute(
+        "SELECT c.id, c.name, COUNT(s.id) n FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status='Active' "
+        "WHERE c.active=1" + (f' AND c.name IN {_in(scope)}' if scoped else '') + " GROUP BY c.id ORDER BY c.id", scope_args)]
+    unassigned = 0 if scoped else max(0, active - sum(r['n'] for r in class_rows))
+    if unassigned:
+        class_rows.append({'id': None, 'name': 'Unassigned', 'n': unassigned})
+
+    # Admissions for the last 12 calendar months including the current one; empty months are shown as 0.
+    months = []
+    y, m = today.year, today.month
+    for _ in range(12):
+        months.append((y, m)); m -= 1
+        if m == 0: y, m = y - 1, 12
+    months.reverse()
+    first_day = date(months[0][0], months[0][1], 1).isoformat()
+    counts = {r['mo']: r['n'] for r in conn.execute(
+        "SELECT substr(s.admission_date,1,7) mo, COUNT(*) n " + base + " AND s.admission_date>=? AND s.admission_date<=? GROUP BY mo",
+        scope_args + [first_day, today.isoformat()])}
+    month_rows = [{'key': f'{yy}-{mm:02d}', 'label': date(yy, mm, 1).strftime('%b %Y'), 'n': counts.get(f'{yy}-{mm:02d}', 0)} for yy, mm in months]
+    new_this_month = month_rows[-1]['n']
+
+    # Attendance entered today (scoped to a teacher's own class) and fees collected this month.
+    # Fee totals are financial data: only leadership roles see them, never teachers or the admissions officer.
+    att_sql = "SELECT COUNT(*) total, COALESCE(SUM(CASE WHEN status IN ('Present','Late') THEN 1 ELSE 0 END),0) present FROM school_records WHERE module_key='attendance' AND event_date=?"
+    att_args = [today.isoformat()]
+    if scoped:
+        att_sql += f' AND class_name IN {_in(scope)}'; att_args += scope
+    att = conn.execute(att_sql, att_args).fetchone()
+    attendance_today, present_today = att['total'], att['present']
+    show_fees = user['role'] in {'Administrator', 'Proprietor', 'Headteacher'}
+    fees_month = conn.execute('SELECT COALESCE(SUM(amount),0) FROM fees WHERE payment_date>=? AND payment_date<=?', (today.replace(day=1).isoformat(), today.isoformat())).fetchone()[0] if show_fees else None
+    recent = conn.execute('SELECT s.*, c.name class_name ' + base + ' ORDER BY s.created_at DESC, s.id DESC LIMIT 8', scope_args).fetchall()
     return render_template('dashboard.html', total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
-                           genders=genders, class_rows=class_rows, month_rows=month_rows, recent=recent,
-                           new_this_month=conn.execute("SELECT COUNT(*) FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.admission_date >= date('now','start of month')" + (" AND c.name=?" if user['role'] in {'Class Teacher','Subject Teacher','Teacher'} else ''), ([user['assigned_class']] if user['role'] in {'Class Teacher','Subject Teacher','Teacher'} else [])).fetchone()[0])
+                           genders=genders, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
+                           class_count=len([r for r in class_rows if r['id']]), unassigned=unassigned,
+                           attendance_today=attendance_today, present_today=present_today, fees_month=fees_month, show_fees=show_fees)
 
 def _save_passport_photo(upload, category, old_path=None):
     """Validate, normalize and privately store a passport photograph."""
@@ -346,10 +471,9 @@ def private_passport_photo(photo_path):
         elif role in {'Administrator','Proprietor','Headteacher','Admissions Officer','Accountant'}:
             # Accountants need profile photographs for identity checks on fee and payment records.
             pass
-        elif role in {'Class Teacher','Subject Teacher','Teacher'}:
-            assigned=user['assigned_class']
+        elif role in TEACHER_ROLES:
             class_row=db().execute('SELECT name FROM classes WHERE id=?',(row['class_id'],)).fetchone() if row['class_id'] else None
-            if not assigned or not class_row or class_row['name'] != assigned: abort(403)
+            if not class_row or class_row['name'] not in class_scope(user): abort(403)
         else: abort(403)
     elif stored.startswith('staff/'):
         if role not in {'Administrator','Proprietor','Headteacher','Accountant'}: abort(403)
@@ -373,16 +497,17 @@ def students():
     conn=db(); q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
     sql='SELECT s.*, c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
     if selected_student.isdigit(): sql += ' AND s.id=?'; args.append(int(selected_student))
-    if q: sql += ' AND (s.first_name||" "||s.last_name LIKE ? OR s.admission_no LIKE ? OR s.guardian_phone LIKE ?)'; args += [f'%{q}%']*3
+    if q: sql += ' AND (s.first_name||\' \'||s.last_name LIKE ? OR s.admission_no LIKE ? OR s.guardian_phone LIKE ?)'; args += [f'%{q}%']*3
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
-    if current_user()['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        if not current_user()['assigned_class']: abort(403)
-        sql+=' AND c.name=?'; args.append(current_user()['assigned_class'])
+    _sc=class_scope(current_user())
+    if _sc is not None:
+        if not _sc: abort(403)
+        sql+=f' AND c.name IN {_in(_sc)}'; args+=_sc
     sql+=' ORDER BY s.last_name,s.first_name'
     rows=conn.execute(sql,args).fetchall()
-    return render_template('students.html', students=rows, student_choices=conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE (? NOT IN ('Class Teacher','Subject Teacher','Teacher') OR c.name=?) ORDER BY s.last_name,s.first_name",(current_user()['role'],current_user()['assigned_class'] or '')).fetchall(), classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender}, can_manage=current_user()['role'] in MANAGE_ROLES)
+    return render_template('students.html', students=rows, student_choices=[x for x in conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id ORDER BY s.last_name,s.first_name").fetchall() if _sc is None or x['class_name'] in _sc], classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender}, can_manage=current_user()['role'] in MANAGE_ROLES)
 
 @app.route('/students/new', methods=['GET','POST'])
 @roles_required(*MANAGE_ROLES)
@@ -392,10 +517,10 @@ def student_new():
         f=request.form; first=f.get('first_name','').strip(); last=f.get('last_name','').strip(); adm=f.get('admission_no','').strip() or make_admission_no()
         valid_status={'Active','Transferred','Withdrawn','Graduated'}; valid_gender={'','Male','Female','Other'}
         try: date.fromisoformat(f.get('admission_date',''))
-        except ValueError: flash('Enter a valid admission date.','error'); return render_template('student_form.html', student=None, classes=classes, admission_no=adm, title='Register student')
+        except ValueError: flash('Enter a valid admission date.','error'); return render_template('student_form.html', student=None, classes=classes, admission_no=adm, title='Register student', form=request.form)
         if f.get('dob'):
             try: date.fromisoformat(f.get('dob'))
-            except ValueError: flash('Enter a valid date of birth.','error'); return render_template('student_form.html', student=None, classes=classes, admission_no=adm, title='Register student')
+            except ValueError: flash('Enter a valid date of birth.','error'); return render_template('student_form.html', student=None, classes=classes, admission_no=adm, title='Register student', form=request.form)
         if not first or not last or not f.get('admission_date'):
             flash('First name, last name, and admission date are required.','error')
         elif f.get('status','Active') not in valid_status or f.get('gender','') not in valid_gender:
@@ -412,14 +537,14 @@ def student_new():
             class_id=int(f['class_id']) if f.get('class_id','').isdigit() else None
             try: photo_path=_save_passport_photo(request.files.get('passport_photo'),'students')
             except ValueError as exc:
-                flash(str(exc),'error'); return render_template('student_form.html', student=None, classes=classes, admission_no=adm, title='Register student')
+                flash(str(exc),'error'); return render_template('student_form.html', student=None, classes=classes, admission_no=adm, title='Register student', form=request.form)
             cur=conn.execute('''INSERT INTO students(admission_no,first_name,last_name,dob,gender,nationality,address,admission_date,class_id,guardian_name,guardian_phone,guardian_email,guardian_occupation,guardian_address,emergency_name,emergency_phone,status,notes,photo_path)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),f.get('status','Active'),f.get('notes','').strip(),photo_path))
             sid=cur.lastrowid
             cls=conn.execute('SELECT name FROM classes WHERE id=?',(class_id,)).fetchone()
             conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(sid,cls['name'] if cls else '',date.today().year,'Current',f.get('status','Active')))
             conn.commit(); audit('create','student',sid,adm); flash(f'Student record saved. Admission number: {adm}','success'); return redirect(url_for('student_detail', student_id=sid))
-    return render_template('student_form.html', student=None, classes=classes, admission_no=make_admission_no(), title='Register student')
+    return render_template('student_form.html', student=None, classes=classes, admission_no=make_admission_no(), title='Register student', form=request.form)
 
 @app.route('/students/<int:student_id>')
 @roles_required(*STUDENT_ACCESS_ROLES)
@@ -427,7 +552,8 @@ def student_detail(student_id):
     conn=db(); s=conn.execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?',(student_id,)).fetchone()
     if not s: abort(404)
     u=current_user()
-    if u['role'] in {'Class Teacher','Subject Teacher','Teacher'} and (not u['assigned_class'] or s['class_name']!=u['assigned_class']): abort(403)
+    _sc=class_scope(u)
+    if _sc is not None and s['class_name'] not in _sc: abort(403)
     fees=conn.execute('SELECT * FROM fees WHERE student_id=? ORDER BY payment_date DESC,id DESC',(student_id,)).fetchall()
     history=conn.execute('SELECT * FROM enrolment_history WHERE student_id=? ORDER BY changed_at DESC',(student_id,)).fetchall()
     return render_template('student_detail.html', student=s, fees=fees, history=history, can_manage=u['role'] in MANAGE_ROLES, can_finance=u['role'] in FINANCE_ROLES)
@@ -441,10 +567,10 @@ def student_edit(student_id):
     if request.method=='POST':
         f=request.form; first=f.get('first_name','').strip(); last=f.get('last_name','').strip(); adm=f.get('admission_no','').strip()
         try: date.fromisoformat(f.get('admission_date',''))
-        except ValueError: flash('Enter a valid admission date.','error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student')
+        except ValueError: flash('Enter a valid admission date.','error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student', form=request.form if request.method=='POST' else None)
         if f.get('dob'):
             try: date.fromisoformat(f.get('dob'))
-            except ValueError: flash('Enter a valid date of birth.','error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student')
+            except ValueError: flash('Enter a valid date of birth.','error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student', form=request.form if request.method=='POST' else None)
         if not first or not last or not adm or not f.get('admission_date'): flash('Name, admission number, and admission date are required.','error')
         elif f.get('status','Active') not in {'Active','Transferred','Withdrawn','Graduated'} or f.get('gender','') not in {'','Male','Female','Other'}: flash('Choose a valid enrolment status and gender.','error')
         elif conn.execute('SELECT 1 FROM students WHERE admission_no=? AND id<>?',(adm,student_id)).fetchone(): flash('Admission number is already assigned to another student.','error')
@@ -455,14 +581,14 @@ def student_edit(student_id):
             status=f.get('status','Active')
             try: photo_path=_save_passport_photo(request.files.get('passport_photo'),'students',s['photo_path'])
             except ValueError as exc:
-                flash(str(exc),'error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student')
+                flash(str(exc),'error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student', form=request.form if request.method=='POST' else None)
             conn.execute('''UPDATE students SET photo_path=?,admission_no=?,first_name=?,last_name=?,dob=?,gender=?,nationality=?,address=?,admission_date=?,class_id=?,guardian_name=?,guardian_phone=?,guardian_email=?,guardian_occupation=?,guardian_address=?,emergency_name=?,emergency_phone=?,status=?,notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?''',
              (photo_path,adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),status,f.get('notes','').strip(),student_id))
             if (old_class['name'] if old_class else '') != (new_class['name'] if new_class else '') or status != s['status']:
                 conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(student_id,new_class['name'] if new_class else '',date.today().year,'Current',status))
             conn.commit(); audit('update','student',student_id,adm); flash('Student record updated.','success'); return redirect(url_for('student_detail',student_id=student_id))
     s=conn.execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?',(student_id,)).fetchone()
-    return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student')
+    return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student', form=request.form if request.method=='POST' else None)
 
 @app.route('/classes', methods=['GET','POST'])
 @roles_required('Administrator','Headteacher')
@@ -475,8 +601,14 @@ def classes():
             try: conn.execute('INSERT INTO classes(name,stream) VALUES(?,?)',(name,stream)); conn.commit(); audit('create','class',None,name); flash('Class added.','success')
             except sqlite3.IntegrityError: flash('A class with this name already exists.','error')
         return redirect(url_for('classes'))
-    rows=conn.execute('SELECT c.*,COUNT(s.id) student_count FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status="Active" GROUP BY c.id ORDER BY c.id').fetchall()
+    rows=conn.execute('SELECT c.*,COUNT(s.id) student_count FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status=\'Active\' GROUP BY c.id ORDER BY c.id').fetchall()
     return render_template('classes.html', classes=rows)
+
+def _open_invoices(conn,student_id):
+    """Invoices for a student with their remaining balance, for the payment form."""
+    rows=conn.execute('''SELECT i.*,COALESCE((SELECT SUM(f.amount) FROM fees f WHERE f.student_id=i.student_id AND f.purpose=i.invoice_no),0) paid
+      FROM fee_invoices i WHERE i.student_id=? ORDER BY i.due_date''',(student_id,)).fetchall()
+    return [dict(r,balance=round(max(0,float(r['amount'])-float(r['discount'])-float(r['paid'])),2)) for r in rows]
 
 @app.route('/fees/new/<int:student_id>', methods=['GET','POST'])
 @roles_required('Administrator','Accountant')
@@ -498,14 +630,26 @@ def fee_new(student_id):
         else:
             purpose=f.get('purpose','').strip()
             invoice_no=f.get('invoice_no','').strip()
+            notes=f.get('notes','').strip()
+            def _back(): return render_template('fee_form.html',student=s,invoices=_open_invoices(conn,student_id),today=date.today().isoformat(),form=f)
             if invoice_no:
-                invoice=conn.execute('SELECT invoice_no FROM fee_invoices WHERE invoice_no=? AND student_id=?',(invoice_no,student_id)).fetchone()
-                if not invoice: flash('Choose a valid invoice for this student.','error'); return render_template('fee_form.html',student=s,invoices=conn.execute('SELECT * FROM fee_invoices WHERE student_id=? ORDER BY due_date',(student_id,)).fetchall(),today=date.today().isoformat())
+                invoice=conn.execute('SELECT invoice_no,amount,discount FROM fee_invoices WHERE invoice_no=? AND student_id=?',(invoice_no,student_id)).fetchone()
+                if not invoice: flash('Choose a valid invoice for this student.','error'); return _back()
+                already=conn.execute('SELECT COALESCE(SUM(amount),0) FROM fees WHERE student_id=? AND purpose=?',(student_id,invoice_no)).fetchone()[0]
+                balance=round(float(invoice['amount'])-float(invoice['discount'])-float(already),2)
+                if amount>balance+0.004:
+                    flash(f'This payment (GH₵ {amount:.2f}) is more than the outstanding balance of GH₵ {max(balance,0):.2f} on {invoice_no}. Enter the correct amount or record it without linking to an invoice.','error'); return _back()
+                if purpose and purpose!=invoice_no: notes=(f'Purpose: {purpose}. '+notes).strip()
                 purpose=invoice['invoice_no']
-            receipt='KGI-R-'+datetime.now().strftime('%Y%m%d%H%M%S')+'-'+secrets.token_hex(2).upper()
-            cur=conn.execute('INSERT INTO fees(receipt_no,student_id,amount,payment_date,payment_method,purpose,received_by,notes) VALUES(?,?,?,?,?,?,?,?)',(receipt,student_id,amount,payment_date,payment_method,purpose,current_user()['full_name'],f.get('notes','').strip()))
-            conn.commit(); audit('create','fee',cur.lastrowid,receipt); flash('Payment recorded and receipt generated.','success'); return redirect(url_for('receipt',fee_id=cur.lastrowid))
-    return render_template('fee_form.html', student=s, invoices=conn.execute('SELECT * FROM fee_invoices WHERE student_id=? ORDER BY due_date',(student_id,)).fetchall(), today=date.today().isoformat())
+            receipt=SCHOOL_CODE+'-R-'+datetime.now().strftime('%Y%m%d%H%M%S')+'-'+secrets.token_hex(2).upper()
+            cur=conn.execute('INSERT INTO fees(receipt_no,student_id,amount,payment_date,payment_method,purpose,received_by,notes) VALUES(?,?,?,?,?,?,?,?)',(receipt,student_id,amount,payment_date,payment_method,purpose,current_user()['full_name'],notes))
+            conn.commit(); audit('create','fee',cur.lastrowid,receipt)
+            if f.get('sms_receipt')=='yes':
+                sent_ok=_send_receipt_sms(s,amount,receipt)
+                flash('Payment recorded. Receipt SMS sent to the guardian.' if sent_ok else 'Payment recorded, but the receipt SMS could not be sent.','success' if sent_ok else 'warning')
+            else: flash('Payment recorded and receipt generated.','success')
+            return redirect(url_for('receipt',fee_id=cur.lastrowid))
+    return render_template('fee_form.html', student=s, invoices=_open_invoices(conn,student_id), today=date.today().isoformat(), form=request.form if request.method=='POST' else None)
 
 @app.route('/receipts/<int:fee_id>')
 @roles_required('Administrator','Accountant','Proprietor','Headteacher')
@@ -517,8 +661,13 @@ def receipt(fee_id):
 @app.route('/reports')
 @roles_required('Administrator','Proprietor','Headteacher','Admissions Officer')
 def reports():
-    conn=db(); summary=conn.execute('SELECT c.name class_name,COUNT(s.id) total,SUM(CASE WHEN s.gender="Male" THEN 1 ELSE 0 END) male,SUM(CASE WHEN s.gender="Female" THEN 1 ELSE 0 END) female FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status="Active" GROUP BY c.id ORDER BY c.id').fetchall()
-    return render_template('reports.html', rows=summary, totals=conn.execute('SELECT COUNT(*) n FROM students WHERE status="Active"').fetchone()['n'])
+    conn=db()
+    rows=[dict(r) for r in conn.execute("SELECT c.name class_name,COUNT(s.id) total,COALESCE(SUM(CASE WHEN s.gender='Male' THEN 1 ELSE 0 END),0) male,COALESCE(SUM(CASE WHEN s.gender='Female' THEN 1 ELSE 0 END),0) female FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status='Active' GROUP BY c.id ORDER BY c.id").fetchall()]
+    extra=conn.execute("SELECT COUNT(*) total,COALESCE(SUM(CASE WHEN gender='Male' THEN 1 ELSE 0 END),0) male,COALESCE(SUM(CASE WHEN gender='Female' THEN 1 ELSE 0 END),0) female FROM students WHERE status='Active' AND (class_id IS NULL OR class_id NOT IN (SELECT id FROM classes))").fetchone()
+    if extra['total']: rows.append({'class_name':'Unassigned','total':extra['total'],'male':extra['male'],'female':extra['female']})
+    for r in rows: r['other']=r['total']-r['male']-r['female']
+    totals=conn.execute("SELECT COUNT(*) n FROM students WHERE status='Active'").fetchone()['n']
+    return render_template('reports.html', rows=rows, totals=totals)
 
 @app.route('/invoices')
 @roles_required('Administrator','Accountant','Proprietor','Headteacher')
@@ -546,7 +695,7 @@ def invoice_new():
         elif amount<0 or discount<0 or discount>amount: flash('Amount and discount must be valid, and discount cannot exceed amount.','error')
         elif not due: flash('Enter a due date.','error')
         else:
-            inv='KGI-INV-'+datetime.now().strftime('%Y%m%d')+'-'+secrets.token_hex(3).upper()
+            inv=SCHOOL_CODE+'-INV-'+datetime.now().strftime('%Y%m%d')+'-'+secrets.token_hex(3).upper()
             cur=conn.execute('INSERT INTO fee_invoices(invoice_no,student_id,academic_year,term,description,amount,discount,due_date,created_by) VALUES(?,?,?,?,?,?,?,?,?)',(inv,int(student),year,term,desc,amount,discount,due,current_user()['id']))
             conn.commit(); audit('create','invoice',cur.lastrowid,inv); flash('Fee invoice created. Record payments using the exact invoice number as payment purpose to apply them to this invoice.','success'); return redirect(url_for('invoices'))
     students=conn.execute("SELECT id,admission_no,first_name,last_name FROM students WHERE status='Active' ORDER BY last_name,first_name").fetchall()
@@ -556,15 +705,17 @@ def invoice_new():
 @roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
 def attendance_report():
     user=current_user(); class_filter=request.args.get('class_name','').strip(); start_date=request.args.get('start_date','').strip(); end_date=request.args.get('end_date','').strip()
-    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        if not user['assigned_class']: abort(403)
-        class_filter=user['assigned_class']
+    _sc=class_scope(user)
+    if _sc is not None:
+        if not _sc: abort(403)
+        if class_filter and class_filter not in _sc: abort(403)
+        if not class_filter and len(_sc)==1: class_filter=_sc[0]
     for value in (start_date,end_date):
         if value:
             try: date.fromisoformat(value)
             except ValueError: abort(400)
     if start_date and end_date and start_date>end_date: abort(400)
-    students=db().execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active' "+('AND c.name=? ' if class_filter else '')+'ORDER BY c.id,s.last_name,s.first_name',([class_filter] if class_filter else [])).fetchall()
+    students=db().execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active' "+('AND c.name=? ' if class_filter else (f'AND c.name IN {_in(_sc)} ' if _sc else ''))+'ORDER BY c.id,s.last_name,s.first_name',([class_filter] if class_filter else (list(_sc) if _sc else []))).fetchall()
     results=[]
     for student in students:
         rows=db().execute("SELECT payload_json FROM school_records WHERE module_key='attendance' AND student_id=?",(student['id'],)).fetchall()
@@ -581,17 +732,23 @@ def attendance_report():
         if total:
             attended=counts['Present']+counts['Late']
             results.append({'student':student,'counts':counts,'total':total,'attended':attended,'percentage':attended/total*100})
-    return render_template('attendance_report.html',rows=results,classes=db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall(),class_filter=class_filter,start_date=start_date,end_date=end_date)
+    return render_template('attendance_report.html',rows=results,classes=[c for c in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall() if _sc is None or c['name'] in _sc],class_filter=class_filter,start_date=start_date,end_date=end_date)
 
 @app.route('/reports/report-cards')
 @roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
 def report_cards():
     user=current_user(); class_filter=request.args.get('class_name','').strip(); year=request.args.get('academic_year','').strip(); term=request.args.get('term','').strip()
-    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        if not user['assigned_class']: abort(403)
-        class_filter=user['assigned_class']
+    _sc=class_scope(user)
+    if _sc is not None:
+        if not _sc: abort(403)
+        if class_filter and class_filter not in _sc: abort(403)
+        if not class_filter and len(_sc)==1: class_filter=_sc[0]
     if term and term not in {'Term 1','Term 2','Term 3'}: abort(400)
-    students=db().execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active' "+('AND c.name=? ' if class_filter else '')+'ORDER BY c.id,s.last_name,s.first_name',([class_filter] if class_filter else [])).fetchall()
+    if 'academic_year' not in request.args and 'term' not in request.args:
+        _cur=_current_term()
+        if _cur: year,term=_cur
+    _scale=_grade_scale()
+    students=db().execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active' "+('AND c.name=? ' if class_filter else (f'AND c.name IN {_in(_sc)} ' if _sc else ''))+'ORDER BY c.id,s.last_name,s.first_name',([class_filter] if class_filter else (list(_sc) if _sc else []))).fetchall()
     cards=[]
     for student in students:
         records=db().execute("SELECT payload_json FROM school_records WHERE module_key='assessments' AND student_id=? ORDER BY event_date,id",(student['id'],)).fetchall()
@@ -610,11 +767,15 @@ def report_cards():
             subject_rows=[]
             for name,vals in sorted(subjects.items()):
                 avg=sum(v[0] for v in vals)/len(vals)
-                grade='A' if avg>=80 else 'B' if avg>=70 else 'C' if avg>=60 else 'D' if avg>=50 else 'E' if avg>=40 else 'F'
-                subject_rows.append({'name':name,'average':avg,'grade':grade,'comment':next((v[1] for v in reversed(vals) if v[1]),'')})
+                grade,remark=_grade_for(avg,_scale)
+                subject_rows.append({'name':name,'average':avg,'grade':grade,'remark':remark,'comment':next((v[1] for v in reversed(vals) if v[1]),'')})
             cards.append({'student':student,'subjects':subject_rows,'average':sum(x['average'] for x in subject_rows)/len(subject_rows)})
-    classes=db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall()
-    return render_template('report_cards.html',cards=cards,classes=classes,class_filter=class_filter,year=year,term=term,generated=date.today().isoformat(),grade_note='Default grade bands: A 80–100, B 70–79.9, C 60–69.9, D 50–59.9, E 40–49.9, F below 40. Confirm the school-approved grading policy before issuing official reports.')
+    for _name in {c['student']['class_name'] for c in cards}:
+        _group=sorted([c for c in cards if c['student']['class_name']==_name],key=lambda c:-c['average'])
+        for _i,_c in enumerate(_group):
+            _c['position']=1+sum(1 for o in _group if o['average']>_c['average']); _c['of']=len(_group)
+    classes=[c for c in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall() if _sc is None or c['name'] in _sc]
+    return render_template('report_cards.html',cards=cards,classes=classes,class_filter=class_filter,year=year,term=term,generated=date.today().isoformat(),grade_note=_scale_note(_scale))
 
 @app.route('/export/students.csv')
 @login_required
@@ -623,13 +784,15 @@ def export_students():
     if u['role'] not in STUDENT_ACCESS_ROLES: abort(403)
     q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
     sql='SELECT s.admission_no,s.first_name,s.last_name,s.dob,s.gender,s.admission_date,c.name class_name,s.status,s.guardian_name,s.guardian_phone FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
-    if q: sql+=' AND (s.first_name||" "||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
+    if selected_student.isdigit(): sql+=' AND s.id=?'; args.append(int(selected_student))
+    if q: sql+=' AND (s.first_name||\' \'||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
-    if u['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        if not u['assigned_class']: abort(403)
-        sql+=' AND c.name=?'; args.append(u['assigned_class'])
+    _sc=class_scope(u)
+    if _sc is not None:
+        if not _sc: abort(403)
+        sql+=f' AND c.name IN {_in(_sc)}'; args+=_sc
     sql+=' ORDER BY s.last_name,s.first_name'
     rows=db().execute(sql,args).fetchall()
     out=io.StringIO(); writer=csv.writer(out); writer.writerow(['Admission Number','First Name','Last Name','Date of Birth','Gender','Admission Date','Class','Status','Guardian','Guardian Phone'])
@@ -660,7 +823,9 @@ def fees_directory():
       WHERE s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR f.receipt_no LIKE ?
       ORDER BY f.payment_date DESC,f.id DESC LIMIT 500''',(f'%{q}%',f'%{q}%',f'%{q}%')).fetchall()
     total=db().execute('SELECT COALESCE(SUM(amount),0) FROM fees').fetchone()[0]
-    return render_template('fees.html', fees=rows, q=q, total=total, can_record=current_user()['role'] in {'Administrator','Accountant'})
+    match=db().execute('''SELECT COALESCE(SUM(f.amount),0) amt,COUNT(*) n FROM fees f JOIN students s ON s.id=f.student_id
+      WHERE s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR f.receipt_no LIKE ?''',(f'%{q}%',f'%{q}%',f'%{q}%')).fetchone()
+    return render_template('fees.html', fees=rows, q=q, total=total, match_total=match['amt'], match_count=match['n'], can_record=current_user()['role'] in {'Administrator','Accountant'})
 
 @app.route('/export/students.xlsx')
 @roles_required(*STUDENT_ACCESS_ROLES)
@@ -669,13 +834,15 @@ def export_students_xlsx():
     from openpyxl.styles import Font, PatternFill, Alignment
     u=current_user(); q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
     sql='SELECT s.admission_no,s.first_name,s.last_name,s.dob,s.gender,s.admission_date,c.name class_name,s.status,s.guardian_name,s.guardian_phone FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
-    if q: sql+=' AND (s.first_name||" "||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
+    if selected_student.isdigit(): sql+=' AND s.id=?'; args.append(int(selected_student))
+    if q: sql+=' AND (s.first_name||\' \'||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
-    if u['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        if not u['assigned_class']: abort(403)
-        sql+=' AND c.name=?'; args.append(u['assigned_class'])
+    _sc=class_scope(u)
+    if _sc is not None:
+        if not _sc: abort(403)
+        sql+=f' AND c.name IN {_in(_sc)}'; args+=_sc
     sql+=' ORDER BY s.last_name,s.first_name'; rows=db().execute(sql,args).fetchall()
     wb=Workbook(); ws=wb.active; ws.title='Student records'
     ws.append(['Admission Number','First Name','Last Name','Date of Birth','Gender','Admission Date','Class','Status','Guardian','Guardian Phone'])
@@ -694,15 +861,17 @@ def export_students_pdf():
     from reportlab.lib.pagesizes import landscape, A4
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet
-    u=current_user(); sql='SELECT s.admission_no,s.first_name||" "||s.last_name full_name,c.name class_name,s.gender,s.admission_date,s.status FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
+    u=current_user(); sql='SELECT s.admission_no,s.first_name||\' \'||s.last_name full_name,c.name class_name,s.gender,s.admission_date,s.status FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
     q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
-    if q: sql+=' AND (s.first_name||" "||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
+    if selected_student.isdigit(): sql+=' AND s.id=?'; args.append(int(selected_student))
+    if q: sql+=' AND (s.first_name||\' \'||s.last_name LIKE ? OR s.admission_no LIKE ?)'; args += [f'%{q}%']*2
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
-    if u['role'] in {'Class Teacher','Subject Teacher','Teacher'}:
-        if not u['assigned_class']: abort(403)
-        sql+=' AND c.name=?'; args.append(u['assigned_class'])
+    _sc=class_scope(u)
+    if _sc is not None:
+        if not _sc: abort(403)
+        sql+=f' AND c.name IN {_in(_sc)}'; args+=_sc
     sql+=' ORDER BY s.last_name,s.first_name'; rows=db().execute(sql,args).fetchall()
     out=io.BytesIO(); doc=SimpleDocTemplate(out,pagesize=landscape(A4),rightMargin=24,leftMargin=24,topMargin=24,bottomMargin=24); styles=getSampleStyleSheet()
     story=[Paragraph('Kings Gate International School',styles['Title']),Paragraph('Student directory report. Raising Leaders, Building Futures.',styles['Normal']),Spacer(1,12)]
@@ -772,8 +941,8 @@ def import_students():
             first,last=val(cells,'firstname'),val(cells,'lastname'); adm=val(cells,'admissionnumber'); adm_date=val(cells,'admissiondate')
             if not adm:
                 year=date.today().year; n=1
-                while f'KGI-{year}-{n:04d}' in seen or db().execute('SELECT 1 FROM students WHERE admission_no=?',(f'KGI-{year}-{n:04d}',)).fetchone(): n+=1
-                adm=f'KGI-{year}-{n:04d}'
+                while f'{SCHOOL_CODE}-{year}-{n:04d}' in seen or db().execute('SELECT 1 FROM students WHERE admission_no=?',(f'{SCHOOL_CODE}-{year}-{n:04d}',)).fetchone(): n+=1
+                adm=f'{SCHOOL_CODE}-{year}-{n:04d}'
             if not first or not last or not adm_date: errors.append(f'Row {line}: first name, last name and admission date are required.'); continue
             try: date.fromisoformat(adm_date[:10]); adm_date=adm_date[:10]
             except ValueError: errors.append(f'Row {line}: invalid admission date. Use YYYY-MM-DD.'); continue
@@ -835,7 +1004,7 @@ def users():
         return redirect(url_for('users'))
     all_students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
     user_rows=conn.execute('SELECT u.*,s.admission_no linked_admission_no,s.first_name linked_first_name,s.last_name linked_last_name FROM users u LEFT JOIN students s ON s.id=u.student_id ORDER BY u.id DESC').fetchall()
-    parent_child_map={r['user_id']:[x['student_id'] for x in conn.execute('SELECT student_id FROM parent_children WHERE user_id=?',(r['id'],)).fetchall()] for r in user_rows if r['role']=='Parent/Guardian'}
+    parent_child_map={row['id']:[x['student_id'] for x in conn.execute('SELECT student_id FROM parent_children WHERE user_id=?',(row['id'],)).fetchall()] for row in user_rows if row['role']=='Parent/Guardian'}
     return render_template('users.html', users=user_rows, roles=ASSIGNABLE_ROLES, classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), students=all_students,parent_child_map=parent_child_map)
 
 @app.route('/users/<int:user_id>/children',methods=['POST'])
@@ -887,21 +1056,20 @@ def portal():
     children=conn.execute('SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id IN (%s) ORDER BY s.last_name,s.first_name' % ','.join('?' for _ in linked_ids),linked_ids).fetchall()
     payments=conn.execute('SELECT * FROM fees WHERE student_id=? ORDER BY payment_date DESC,id DESC LIMIT 20',(student_id,)).fetchall()
     invoices=conn.execute('''SELECT i.*, COALESCE((SELECT SUM(f.amount) FROM fees f WHERE f.student_id=i.student_id AND f.purpose=i.invoice_no),0) paid FROM fee_invoices i WHERE i.student_id=? ORDER BY i.due_date DESC''',(student_id,)).fetchall()
-    records=conn.execute("SELECT * FROM school_records WHERE student_id=? AND module_key IN ('attendance','assessments') ORDER BY COALESCE(event_date,created_at) DESC,id DESC LIMIT 100",(student_id,)).fetchall()
     attendance=[]; results=[]
-    for row in records:
-        try: payload=json.loads(row['payload_json'])
-        except (ValueError,TypeError): payload={}
-        item=dict(row); item['payload']=payload
-        if row['module_key']=='attendance': attendance.append(item)
-        elif row['module_key']=='assessments': results.append(item)
+    for key,bucket in (('attendance',attendance),('assessments',results)):
+        for row in conn.execute("SELECT * FROM school_records WHERE student_id=? AND module_key=? ORDER BY COALESCE(event_date,created_at) DESC,id DESC LIMIT 50",(student_id,key)).fetchall():
+            try: payload=json.loads(row['payload_json'])
+            except (ValueError,TypeError): payload={}
+            item=dict(row); item['payload']=payload; bucket.append(item)
     timetable=conn.execute("SELECT * FROM school_records WHERE module_key='timetable' AND class_name=? ORDER BY id",(student['class_name'] or '',)).fetchall()
     lessons=[]
     for row in timetable:
         try: payload=json.loads(row['payload_json'])
         except (ValueError,TypeError): payload={}
         item=dict(row); item['payload']=payload; lessons.append(item)
-    return render_template('portal.html',student=student,children=children,payments=payments,invoices=invoices,attendance=attendance,results=results,lessons=lessons,portal_role=user['role'])
+    momo=conn.execute('SELECT * FROM momo_payments WHERE student_id=? ORDER BY id DESC LIMIT 10',(student_id,)).fetchall()
+    return render_template('portal.html',momo=momo,momo_names=INT.NETWORK_NAMES,student=student,children=children,payments=payments,invoices=invoices,attendance=attendance,results=results,lessons=lessons,portal_role=user['role'])
 
 @app.route('/change-password', methods=['GET','POST'])
 @login_required
@@ -927,19 +1095,18 @@ def change_password():
 @app.route('/admin/backup')
 @roles_required('Administrator')
 def download_backup():
-    import tempfile
-    source=sqlite3.connect(DB_PATH, timeout=15)
-    target=sqlite3.connect(':memory:')
-    try:
-        source.backup(target)
-        data='\n'.join(target.iterdump()).encode('utf-8')
-    finally:
-        source.close(); target.close()
+    data=_dump_sql().encode('utf-8')
     # Ship a portable SQL backup rather than relying on SQLite's newer serialize API.
     audit('backup','database',None,'Administrator downloaded a SQL database backup')
     return send_file(io.BytesIO(data),as_attachment=True,download_name=f'kings_gate_backup_{date.today().isoformat()}.sql',mimetype='application/sql')
 
 ALLOWED_DOCUMENT_EXTENSIONS={'pdf','png','jpg','jpeg','docx','xlsx','csv','txt'}
+_SIGNATURES={'pdf':(b'%PDF-',),'png':(b'\x89PNG\r\n\x1a\n',),'jpg':(b'\xff\xd8\xff',),'jpeg':(b'\xff\xd8\xff',),'docx':(b'PK\x03\x04',),'xlsx':(b'PK\x03\x04',)}
+def _content_matches_extension(path,ext):
+    """Reject files whose real content does not match the file type they claim to be."""
+    with open(path,'rb') as fh: head=fh.read(16)
+    if ext in _SIGNATURES: return any(head.startswith(sig) for sig in _SIGNATURES[ext])
+    return b'\x00' not in head and b'MZ'!=head[:2]  # csv and txt must be plain text, not programs
 def document_upload_dir():
     path=os.environ.get('SCHOOL_UPLOAD_DIR',os.path.join(BASE_DIR,'private_uploads'))
     os.makedirs(path,mode=0o700,exist_ok=True)
@@ -972,6 +1139,8 @@ def document_files():
             upload.save(path); size=os.path.getsize(path)
             if size<=0 or size>8*1024*1024:
                 os.remove(path); flash('File must be between 1 byte and 8 MB.','error'); return redirect(url_for('document_files'))
+            if not _content_matches_extension(path,ext):
+                os.remove(path); flash('The file content does not match its type. Upload a genuine PDF, image, Word, Excel, CSV or text file.','error'); return redirect(url_for('document_files'))
             mime=mimetypes.guess_type(original)[0] or 'application/octet-stream'
             cur=conn.execute('INSERT INTO document_files(original_name,stored_name,mime_type,size_bytes,category,student_id,uploaded_by) VALUES(?,?,?,?,?,?,?)',(original,stored,mime,size,category,student_id,current_user()['id']))
             conn.commit(); audit('upload','document',cur.lastrowid,f'{original} ({size} bytes)')
@@ -1044,6 +1213,7 @@ MODULES = {
   ('document_title','Document title','text',True),('document_category','Category','select:Student|Staff|School|Finance|Policy|Other',True),('related_person','Related student or staff','text',False),('document_reference','Secure storage reference','text',False),('event_date','Document date','date',False),('access_level','Access level','select:Restricted|Staff only|Management',True),('notes','Notes','textarea',False)]},
 }
 MODULES['staff']['roles'].update({'Administrator'})
+for _k in ('attendance','assessments','timetable'): MODULES[_k]['class_scoped']=True
 # Records module route and helpers
 def _module_allowed(key):
     cfg = MODULES.get(key)
@@ -1051,18 +1221,17 @@ def _module_allowed(key):
     role = current_user()['role']
     if role not in cfg['roles']:
         abort(403)
-    if role in {'Class Teacher','Subject Teacher','Teacher'} and key in {'attendance','assessments','timetable'}:
-        assigned = current_user()['assigned_class']
-        if not assigned: abort(403)
+    if role in TEACHER_ROLES and key in {'attendance','assessments','timetable'}:
+        if not class_scope(current_user()): abort(403)
     return cfg
 
 def _module_rows(key):
-    cfg = _module_allowed(key)
+    _module_allowed(key)
     user = current_user()
     sql = 'SELECT r.*,s.admission_no,s.first_name,s.last_name FROM school_records r LEFT JOIN students s ON s.id=r.student_id WHERE r.module_key=?'
     args = [key]
-    if user['role'] in {'Class Teacher','Subject Teacher','Teacher'} and key in {'attendance','assessments','timetable'}:
-        sql += ' AND r.class_name=?'; args.append(user['assigned_class'])
+    if user['role'] in TEACHER_ROLES and key in {'attendance','assessments','timetable'}:
+        _sc=class_scope(user); sql += f' AND r.class_name IN {_in(_sc)}'; args += _sc
     if key in {'welfare','health'} and user['role'] not in {'Administrator','Headteacher'}:
         abort(403)
     # Staff directory lookup must include every staff record so older staff
@@ -1076,16 +1245,17 @@ def _module_rows(key):
 
 def _field_definitions(cfg):
     result=[]
+    _u=current_user(); _sc=class_scope(_u) if _u and cfg.get('class_scoped') else None
     for name,label,kind,required in cfg['fields']:
         options=[]
         if kind.startswith('select:'):
             options=kind.split(':',1)[1].split('|')
             kind='select'
         elif kind=='class':
-            options=[r['name'] for r in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall()]
+            options=[r['name'] for r in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall() if _sc is None or r['name'] in _sc]
             kind='select'
         elif kind=='student':
-            students=db().execute("SELECT id,admission_no,first_name,last_name FROM students WHERE status='Active' ORDER BY last_name,first_name").fetchall()
+            students=[x for x in db().execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active' ORDER BY s.last_name,s.first_name").fetchall() if _sc is None or x['class_name'] in _sc]
             options=[{'value':str(s['id']),'label':f"{s['admission_no']} · {s['first_name']} {s['last_name']}"} for s in students]
             kind='student'
         result.append({'name':name,'label':label,'kind':kind,'required':required,'options':options})
@@ -1147,8 +1317,9 @@ def _save_module_record(key, record_id=None):
                 raise ValueError('This teacher is already assigned to an overlapping lesson.')
             if same_period and overlaps and payload.get('room') and old.get('room','').strip().casefold()==payload.get('room','').strip().casefold():
                 raise ValueError('This room is already booked for an overlapping lesson.')
+    _v3_validate(key,payload,record_id)
     title_key=next((x[0] for x in cfg['fields'] if x[0] in {'full_name','subject_name','event_name','announcement_title','book_title','item_name','description','applicant_name','request_title','route_name','vehicle_registration','document_title','assessment_name','staff_name'}),None)
-    title=str(payload.get(title_key) or cfg['label'])[:200]
+    title=str(_v3_title(key,payload) or payload.get(title_key) or cfg['label'])[:200]
     student_id=None
     if payload.get('student_id'):
         try: student_id=int(payload['student_id'])
@@ -1167,20 +1338,22 @@ def _save_module_record(key, record_id=None):
         row=db().execute('SELECT c.name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?',(student_id,)).fetchone()
         if not row or row['name'] != class_name:
             raise ValueError('The selected student must belong to the selected class.')
-    if current_user()['role'] in {'Class Teacher','Subject Teacher','Teacher'} and key in {'attendance','assessments','timetable'}:
-        if class_name != current_user()['assigned_class']:
-            raise ValueError('Your account is limited to its assigned class.')
+    if current_user()['role'] in TEACHER_ROLES and key in {'attendance','assessments','timetable'}:
+        _sc=class_scope(current_user())
+        if class_name not in _sc:
+            raise ValueError('Your account is limited to its own classes.')
         if student_id:
             row=db().execute('SELECT c.name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?',(student_id,)).fetchone()
-            if not row or row['name'] != current_user()['assigned_class']:
-                raise ValueError('The selected student is outside your assigned class.')
+            if not row or row['name'] not in _sc:
+                raise ValueError('The selected student is outside your classes.')
     event_date=payload.get('event_date') or payload.get('application_date') or payload.get('publish_date') or payload.get('request_date')
     amount=payload.get('amount_cedis')
-    status=payload.get('attendance_status') or payload.get('application_status') or payload.get('announcement_status') or payload.get('approval_status') or payload.get('employment_status') or payload.get('boarding_status') or payload.get('transport_status') or payload.get('case_status') or payload.get('transaction_type') or 'Recorded'
-    now=date.today().isoformat()
+    status=payload.get('attendance_status') or payload.get('application_status') or payload.get('announcement_status') or payload.get('approval_status') or payload.get('employment_status') or payload.get('boarding_status') or payload.get('transport_status') or payload.get('case_status') or payload.get('transaction_type') or payload.get('leave_status') or payload.get('payroll_status') or payload.get('refund_status') or payload.get('scholarship_status') or payload.get('term_status') or 'Recorded'
+    old_status=None
     if record_id:
-        old=db().execute('SELECT id FROM school_records WHERE id=? AND module_key=?',(record_id,key)).fetchone()
+        old=db().execute('SELECT id,status FROM school_records WHERE id=? AND module_key=?',(record_id,key)).fetchone()
         if not old: abort(404)
+        old_status=old['status']
         db().execute('UPDATE school_records SET title=?,payload_json=?,student_id=?,class_name=?,event_date=?,amount_cedis=?,status=?,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND module_key=?',
           (title,json.dumps(payload,ensure_ascii=False),student_id,class_name,event_date,amount,status,current_user()['id'],record_id,key))
         audit('update',key,record_id,f"Updated {cfg['label']} record")
@@ -1190,6 +1363,7 @@ def _save_module_record(key, record_id=None):
         record_id=cur.lastrowid
         audit('create',key,record_id,f"Created {cfg['label']} record")
     db().commit()
+    if key=='admissions': _record_admission_history(record_id,status,old_status)
     return record_id
 
 @app.route('/modules/<key>')
@@ -1256,7 +1430,7 @@ def module_new(key):
             return redirect(url_for('module_list',key=key))
         except ValueError as exc:
             flash(str(exc),'error')
-    return render_template('module_form.html',cfg=cfg,key=key,fields=fields,record=None)
+    return render_template('module_form.html',cfg=cfg,key=key,fields=fields,record=request.form.to_dict() if request.method=='POST' else None,record_id=None)
 
 @app.route('/modules/admissions/<int:record_id>/convert',methods=['POST'])
 @roles_required('Administrator','Headteacher','Admissions Officer')
@@ -1270,7 +1444,7 @@ def admission_convert(record_id):
     name=payload.get('applicant_name','').strip().split()
     if len(name)<2:
         flash('Applicant needs a first and last name before conversion.','error'); return redirect(url_for('module_edit',key='admissions',record_id=record_id))
-    existing=conn.execute('SELECT id FROM students WHERE lower(first_name)=lower(?) AND lower(last_name)=lower(?) AND COALESCE(dob,'')=COALESCE(?,'') LIMIT 1',(name[0],name[-1],payload.get('date_of_birth') or None)).fetchone()
+    existing=conn.execute('SELECT id FROM students WHERE lower(first_name)=lower(?) AND lower(last_name)=lower(?) AND COALESCE(dob,\'\')=COALESCE(?,\'\') LIMIT 1',(name[0],name[-1],payload.get('date_of_birth') or None)).fetchone()
     if existing:
         flash('A matching student record already exists. Review the student directory before enrolling this applicant.','error'); return redirect(url_for('module_list',key='admissions'))
     class_row=conn.execute('SELECT id FROM classes WHERE name=? AND active=1',(payload.get('requested_class'),)).fetchone()
@@ -1290,7 +1464,7 @@ def module_edit(key,record_id):
     cfg=_module_allowed(key)
     row=db().execute('SELECT * FROM school_records WHERE id=? AND module_key=?',(record_id,key)).fetchone()
     if not row: abort(404)
-    if current_user()['role'] in {'Class Teacher','Subject Teacher','Teacher'} and key in {'attendance','assessments','timetable'} and row['class_name'] != current_user()['assigned_class']:
+    if current_user()['role'] in TEACHER_ROLES and key in {'attendance','assessments','timetable'} and row['class_name'] not in class_scope(current_user()):
         abort(403)
     if request.method=='POST':
         try:
@@ -1301,6 +1475,7 @@ def module_edit(key,record_id):
             flash(str(exc),'error')
     try: payload=json.loads(row['payload_json'])
     except (ValueError,TypeError): payload={}
+    if request.method=='POST': payload={**payload,**request.form.to_dict()}
     return render_template('module_form.html',cfg=cfg,key=key,fields=_field_definitions(cfg),record=payload,record_id=record_id)
 
 @app.route('/modules/<key>/export.csv')
@@ -1312,12 +1487,934 @@ def module_export(key):
     writer=csv.writer(output)
     writer.writerow(['Record ID','Title','Date','Status','Student Admission No','Student Name','Details'])
     for r in rows:
-        writer.writerow([r['id'],r['title'],r['event_date'] or '',r['status'],r['admission_no'] or '',(r['first_name'] or '')+' '+(r['last_name'] or ''),r['payload_json']])
+        writer.writerow([r['id'],_csv_safe(r['title']),r['event_date'] or '',_csv_safe(r['status'] or ''),r['admission_no'] or '',_csv_safe((r['first_name'] or '')+' '+(r['last_name'] or '')),_csv_safe(r['payload_json'])])
     response=make_response('\ufeff'+output.getvalue())
     response.headers['Content-Type']='text/csv; charset=utf-8'
     response.headers['Content-Disposition']=f'attachment; filename="{key}-records.csv"'
     audit('export',key,None,f"Exported {cfg['label']} CSV")
     return response
+
+# ======================================================================================================
+# Version 3 additions: staff leave and payroll, fee structures / arrears / refunds / cashbook,
+# academic terms, configurable grading and transcripts, library overdue, absence alerts,
+# printable timetable, admission letters and approval history, and backup restore.
+# ======================================================================================================
+ANNUAL_LEAVE_DAYS = float(os.environ.get('LEAVE_ANNUAL_DAYS', '15'))          # confirm against school/GES policy
+SSNIT_EMPLOYEE_RATE = float(os.environ.get('SSNIT_EMPLOYEE_RATE', '5.5'))      # percent of basic salary
+SSNIT_EMPLOYER_RATE = float(os.environ.get('SSNIT_EMPLOYER_RATE', '13'))       # percent of basic salary
+LIBRARY_FINE_PER_DAY = float(os.environ.get('LIBRARY_FINE_PER_DAY', '0.50'))   # GHS per overdue day
+DEFAULT_GRADE_SCALE = [(80.0,'A','Excellent'),(70.0,'B','Very good'),(60.0,'C','Good'),(50.0,'D','Satisfactory'),(40.0,'E','Pass'),(0.0,'F','Fail')]
+FINANCE_VIEW_ROLES = ('Administrator','Accountant','Proprietor')
+LEADERSHIP_ROLES = ('Administrator','Proprietor','Headteacher')
+
+MODULES['leave'] = {'label':'Staff Leave','roles':{'Administrator','Headteacher'},
+  'description':'Leave requests and decisions. Working days are counted Monday to Friday. The yearly annual-leave entitlement is set by LEAVE_ANNUAL_DAYS (default 15); confirm it against the school policy.',
+  'fields':[('staff_name','Staff member','text',True),('leave_type','Leave type','select:Annual|Sick|Maternity|Paternity|Compassionate|Study|Unpaid',True),
+  ('start_date','First day of leave','date',True),('end_date','Last day of leave','date',True),('leave_status','Decision','select:Pending|Approved|Rejected|Cancelled',True),('notes','Reason or notes','textarea',False)]}
+MODULES['payroll'] = {'label':'Payroll','roles':{'Administrator','Proprietor','Accountant'},
+  'description':'Monthly pay records. The employee SSNIT contribution is worked out from basic salary at the rate set by SSNIT_EMPLOYEE_RATE (default 5.5%). Enter income tax (PAYE) as calculated by the school accountant. Confirm all rates with the Ghana Revenue Authority and SSNIT before paying staff.',
+  'fields':[('staff_name','Staff member','text',True),('pay_month','Pay month (YYYY-MM)','text',True),('basic_salary','Basic salary (GHS)','number',True),('allowances','Allowances (GHS)','number',False),
+  ('income_tax','Income tax / PAYE (GHS)','number',False),('other_deductions','Other deductions (GHS)','number',False),('payroll_status','Status','select:Draft|Approved|Paid',True),('notes','Notes','textarea',False)]}
+MODULES['fee-structure'] = {'label':'Fee Structures','roles':{'Administrator','Proprietor','Accountant'},
+  'description':'Set the fee items for each class, term and year. Use "Generate invoices" to create one invoice per student from these items.',
+  'fields':[('class_name','Class','class',True),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),('item_name','Fee item (for example Tuition)','text',True),('amount_cedis','Amount (GHS)','number',True),('due_date','Due date','date',False)]}
+MODULES['scholarships'] = {'label':'Scholarships & Discounts','roles':{'Administrator','Proprietor','Headteacher','Accountant'},
+  'description':'Discounts applied automatically when invoices are generated for the student.',
+  'fields':[('student_id','Student','student',True),('academic_year','Academic year','text',True),('term','Applies to','select:All terms|Term 1|Term 2|Term 3',True),('discount_type','Discount type','select:Percentage|Fixed amount',True),
+  ('discount_value','Discount value (% or GHS)','number',True),('reason','Reason','text',True),('scholarship_status','Status','select:Active|Ended',True)]}
+MODULES['refunds'] = {'label':'Refunds','roles':{'Administrator','Proprietor','Accountant'},
+  'description':'Refunds of fees paid. A refund cannot be more than the student has paid. Paid refunds appear in the cashbook as money out.',
+  'fields':[('student_id','Student','student',True),('amount_cedis','Refund amount (GHS)','number',True),('event_date','Refund date','date',True),('refund_reason','Reason','text',True),
+  ('refund_method','Method','select:Cash|Bank transfer|MTN MoMo|Telecel Cash|AT Money|Cheque',True),('refund_status','Status','select:Pending|Approved|Paid|Rejected',True)]}
+MODULES['terms'] = {'label':'Academic Terms','roles':{'Administrator','Headteacher'},
+  'description':'Academic years and terms. The term marked Current is used as the default on report cards.',
+  'fields':[('academic_year','Academic year (for example 2026/2027)','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),('start_date','Start date','date',True),('end_date','End date','date',True),('term_status','Status','select:Upcoming|Current|Closed',True)]}
+MODULES['grading'] = {'label':'Grading Scale','roles':{'Administrator','Headteacher'},
+  'description':'The grading scale used on report cards and transcripts. Add one record per grade. If none are added, the default bands are used (A 80, B 70, C 60, D 50, E 40, F below 40).',
+  'fields':[('grade','Grade (for example A)','text',True),('min_percent','Lowest percentage for this grade','number',True),('remark','Remark (for example Excellent)','text',False)]}
+
+# -- helpers ---------------------------------------------------------------------------------------------
+def _num(v, default=0.0):
+    try:
+        x = float(v)
+        return x if math.isfinite(x) else default
+    except (TypeError, ValueError):
+        return default
+
+def _payload_of(row):
+    try: return json.loads(row['payload_json'])
+    except (ValueError, TypeError): return {}
+
+def _records(key, where='', args=()):
+    out = []
+    for r in db().execute('SELECT * FROM school_records WHERE module_key=? ' + where + ' ORDER BY id', (key,) + tuple(args)).fetchall():
+        d = dict(r); d['payload'] = _payload_of(r); out.append(d)
+    return out
+
+def _working_days(start, end):
+    days, d = 0.0, start
+    while d <= end:
+        if d.weekday() < 5: days += 1
+        d += timedelta(days=1)
+    return days
+
+def _parse_date(value, default=None):
+    try: return date.fromisoformat(value)
+    except (TypeError, ValueError): return default
+
+def _same_name(a, b): return str(a or '').strip().casefold() == str(b or '').strip().casefold()
+
+def _annual_leave_used(staff_name, year, exclude_id=0):
+    used = 0.0
+    for r in _records('leave'):
+        p = r['payload']
+        if r['id'] == exclude_id or not _same_name(p.get('staff_name'), staff_name): continue
+        if p.get('leave_type') == 'Annual' and p.get('leave_status') in ('Pending', 'Approved') and str(p.get('start_date', ''))[:4] == str(year):
+            used += _num(p.get('days'))
+    return used
+
+def _grade_scale():
+    scale = []
+    for r in _records('grading'):
+        p = r['payload']
+        if p.get('grade'): scale.append((_num(p.get('min_percent')), str(p['grade']), str(p.get('remark', ''))))
+    return sorted(scale, reverse=True) or list(DEFAULT_GRADE_SCALE)
+
+def _grade_for(avg, scale):
+    for minimum, grade, remark in scale:
+        if avg >= minimum: return grade, remark
+    return scale[-1][1], scale[-1][2]
+
+def _scale_note(scale):
+    custom = bool(_records('grading'))
+    text = ', '.join(f"{g} {m:g}+" for m, g, _ in scale)
+    return (f'Grading scale set by the school: {text}.' if custom else f'Default grade bands: {text}. Add the school-approved scale under Grading Scale before issuing official reports.')
+
+def _current_term():
+    for r in _records('terms'):
+        if r['payload'].get('term_status') == 'Current': return r['payload'].get('academic_year', ''), r['payload'].get('term', '')
+    return None
+
+def _student_marks(student_id, year='', term=''):
+    """Subject averages (percent) for one student, filtered by year and term."""
+    subjects = {}
+    for row in db().execute("SELECT payload_json FROM school_records WHERE module_key='assessments' AND student_id=? ORDER BY event_date,id", (student_id,)).fetchall():
+        p = _payload_of(row)
+        if year and p.get('academic_year') != year: continue
+        if term and p.get('term') != term: continue
+        score, maximum = _num(p.get('score')), _num(p.get('maximum_score'))
+        if maximum <= 0: continue
+        subjects.setdefault(p.get('subject_name', 'Unspecified subject'), []).append((score / maximum * 100, p.get('teacher_comment', '')))
+    return subjects
+
+# -- validation hook used by the generic register saver ---------------------------------------------------
+def _v3_validate(key, payload, record_id):
+    rid = record_id or 0
+    if key == 'leave':
+        start, end = _parse_date(payload['start_date']), _parse_date(payload['end_date'])
+        if end < start: raise ValueError('The last day of leave must not be before the first day.')
+        if (end - start).days > 366: raise ValueError('Leave cannot be longer than one year.')
+        days = _working_days(start, end)
+        if days <= 0: raise ValueError('The selected dates contain no working days (Monday to Friday).')
+        payload['days'] = days; payload['event_date'] = payload['start_date']
+        active = payload['leave_status'] in ('Pending', 'Approved')
+        for r in _records('leave'):
+            p = r['payload']
+            if r['id'] == rid or not _same_name(p.get('staff_name'), payload['staff_name']) or p.get('leave_status') not in ('Pending', 'Approved') or not active: continue
+            if start <= _parse_date(p.get('end_date'), start) and end >= _parse_date(p.get('start_date'), end):
+                raise ValueError('This staff member already has leave that overlaps these dates.')
+        if payload['leave_type'] == 'Annual' and active:
+            used = _annual_leave_used(payload['staff_name'], start.year, rid)
+            if used + days > ANNUAL_LEAVE_DAYS + 1e-9:
+                raise ValueError(f'This would use {used + days:g} annual leave days in {start.year}, which is more than the entitlement of {ANNUAL_LEAVE_DAYS:g}.')
+    elif key == 'payroll':
+        month = payload['pay_month']
+        if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month): raise ValueError('Pay month must look like 2026-11.')
+        for r in _records('payroll'):
+            if r['id'] != rid and _same_name(r['payload'].get('staff_name'), payload['staff_name']) and r['payload'].get('pay_month') == month:
+                raise ValueError('A payroll record for this staff member and month already exists.')
+        basic, allowances = _num(payload.get('basic_salary')), _num(payload.get('allowances'))
+        tax, other = _num(payload.get('income_tax')), _num(payload.get('other_deductions'))
+        if basic <= 0: raise ValueError('Basic salary must be greater than zero.')
+        gross = basic + allowances
+        ssnit = round(basic * SSNIT_EMPLOYEE_RATE / 100, 2)
+        deductions = round(ssnit + tax + other, 2)
+        if deductions > gross: raise ValueError('Total deductions are more than gross pay.')
+        payload.update(gross_pay=round(gross, 2), ssnit_employee=ssnit, ssnit_employer=round(basic * SSNIT_EMPLOYER_RATE / 100, 2),
+                       ssnit_rate=SSNIT_EMPLOYEE_RATE, total_deductions=deductions, net_pay=round(gross - deductions, 2),
+                       amount_cedis=round(gross - deductions, 2), event_date=month + '-01')
+    elif key == 'fee-structure':
+        if _num(payload.get('amount_cedis')) <= 0: raise ValueError('The fee amount must be greater than zero.')
+        for r in _records('fee-structure'):
+            p = r['payload']
+            if r['id'] != rid and p.get('class_name') == payload['class_name'] and p.get('academic_year') == payload['academic_year'] and p.get('term') == payload['term'] and _same_name(p.get('item_name'), payload['item_name']):
+                raise ValueError('This fee item already exists for that class, year and term.')
+        if payload.get('due_date'): payload['event_date'] = payload['due_date']
+    elif key == 'scholarships':
+        value = _num(payload.get('discount_value'))
+        if value <= 0: raise ValueError('The discount must be greater than zero.')
+        if payload['discount_type'] == 'Percentage' and value > 100: raise ValueError('A percentage discount cannot be more than 100.')
+        payload['event_date'] = date.today().isoformat()
+    elif key == 'refunds':
+        amount = _num(payload.get('amount_cedis'))
+        if amount <= 0: raise ValueError('The refund must be greater than zero.')
+        if payload['refund_status'] in ('Approved', 'Paid'):
+            sid = int(payload['student_id'])
+            paid = db().execute('SELECT COALESCE(SUM(amount),0) FROM fees WHERE student_id=?', (sid,)).fetchone()[0]
+            refunded = sum(_num(r['payload'].get('amount_cedis')) for r in _records('refunds') if r['id'] != rid and r['student_id'] == sid and r['payload'].get('refund_status') in ('Approved', 'Paid'))
+            if amount + refunded > paid + 0.004:
+                raise ValueError(f'This refund is more than the student has paid (paid GH₵ {paid:.2f}, already refunded GH₵ {refunded:.2f}).')
+    elif key == 'terms':
+        start, end = _parse_date(payload['start_date']), _parse_date(payload['end_date'])
+        if end <= start: raise ValueError('The end date must be after the start date.')
+        for r in _records('terms'):
+            p = r['payload']
+            if r['id'] == rid: continue
+            if p.get('academic_year') == payload['academic_year'] and p.get('term') == payload['term']: raise ValueError('That term already exists for this academic year.')
+            if payload['term_status'] == 'Current' and p.get('term_status') == 'Current': raise ValueError('Another term is already marked Current. Mark it Closed first.')
+        payload['event_date'] = payload['start_date']
+    elif key == 'grading':
+        value = _num(payload.get('min_percent'), -1)
+        if value < 0 or value > 100: raise ValueError('The lowest percentage must be between 0 and 100.')
+        for r in _records('grading'):
+            p = r['payload']
+            if r['id'] == rid: continue
+            if _same_name(p.get('grade'), payload['grade']): raise ValueError('That grade already exists.')
+            if abs(_num(p.get('min_percent')) - value) < 1e-9: raise ValueError('Another grade already starts at that percentage.')
+
+def _v3_title(key, p):
+    return {'leave': lambda: f"{p.get('staff_name','')} · {p.get('leave_type','')} leave",
+            'payroll': lambda: f"{p.get('staff_name','')} · {p.get('pay_month','')}",
+            'fee-structure': lambda: f"{p.get('item_name','')} · {p.get('class_name','')} {p.get('term','')}",
+            'scholarships': lambda: f"Scholarship · {p.get('discount_value','')}{'%' if p.get('discount_type')=='Percentage' else ' GHS'}",
+            'refunds': lambda: f"Refund · GH₵ {_num(p.get('amount_cedis')):.2f}",
+            'terms': lambda: f"{p.get('academic_year','')} · {p.get('term','')}",
+            'grading': lambda: f"Grade {p.get('grade','')} (from {_num(p.get('min_percent')):g}%)"}.get(key, lambda: None)()
+
+# -- staff leave balances --------------------------------------------------------------------------------
+@app.route('/staff/leave-balances')
+@roles_required('Administrator','Headteacher')
+def leave_balances():
+    year = request.args.get('year', str(date.today().year)).strip()
+    if not re.fullmatch(r'\d{4}', year): abort(400)
+    names = {}
+    for r in _records('staff'): names[r['payload'].get('full_name', r['title']).strip().casefold()] = r['payload'].get('full_name', r['title'])
+    leave = _records('leave')
+    for r in leave: names.setdefault(str(r['payload'].get('staff_name', '')).strip().casefold(), r['payload'].get('staff_name', ''))
+    rows = []
+    for key_, name in sorted(names.items()):
+        if not key_: continue
+        taken = {}; pending = 0.0
+        for r in leave:
+            p = r['payload']
+            if not _same_name(p.get('staff_name'), name) or str(p.get('start_date', ''))[:4] != year: continue
+            if p.get('leave_status') == 'Approved': taken[p.get('leave_type')] = taken.get(p.get('leave_type'), 0) + _num(p.get('days'))
+            elif p.get('leave_status') == 'Pending': pending += _num(p.get('days'))
+        annual = taken.get('Annual', 0.0)
+        rows.append({'name': name, 'entitlement': ANNUAL_LEAVE_DAYS, 'annual': annual, 'pending': pending, 'remaining': ANNUAL_LEAVE_DAYS - annual,
+                     'sick': taken.get('Sick', 0.0), 'other': sum(v for k, v in taken.items() if k not in ('Annual', 'Sick'))})
+    return render_template('leave_balances.html', rows=rows, year=year)
+
+# -- payroll ---------------------------------------------------------------------------------------------
+@app.route('/payroll/summary')
+@roles_required(*FINANCE_VIEW_ROLES)
+def payroll_summary():
+    month = request.args.get('month', date.today().strftime('%Y-%m')).strip()
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month): abort(400)
+    rows = [r for r in _records('payroll') if r['payload'].get('pay_month') == month]
+    keys = ('basic_salary', 'allowances', 'gross_pay', 'ssnit_employee', 'income_tax', 'other_deductions', 'net_pay', 'ssnit_employer')
+    totals = {k: round(sum(_num(r['payload'].get(k)) for r in rows), 2) for k in keys}
+    return render_template('payroll_summary.html', rows=rows, month=month, totals=totals)
+
+@app.route('/payroll/<int:record_id>/payslip')
+@roles_required(*FINANCE_VIEW_ROLES)
+def payslip(record_id):
+    row = db().execute("SELECT * FROM school_records WHERE id=? AND module_key='payroll'", (record_id,)).fetchone()
+    if not row: abort(404)
+    audit('view', 'payroll', record_id, 'Opened payslip')
+    return render_template('payslip.html', p=_payload_of(row), record=row)
+
+# -- fee generation, arrears, cashbook -------------------------------------------------------------------
+def _scholarship_discount(student_id, year, term, total):
+    discount = 0.0
+    for r in _records('scholarships'):
+        p = r['payload']
+        if r['student_id'] != student_id or p.get('scholarship_status') != 'Active' or p.get('academic_year') != year or p.get('term') not in ('All terms', term): continue
+        value = _num(p.get('discount_value'))
+        discount += total * value / 100 if p.get('discount_type') == 'Percentage' else value
+    return round(min(discount, total), 2)
+
+@app.route('/fees/generate', methods=['GET', 'POST'])
+@roles_required('Administrator','Accountant')
+def fees_generate():
+    conn = db(); classes = conn.execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall()
+    result = None
+    if request.method == 'POST':
+        class_name, year, term = request.form.get('class_name', ''), request.form.get('academic_year', '').strip(), request.form.get('term', '')
+        due = request.form.get('due_date', '').strip()
+        items = [r for r in _records('fee-structure') if r['payload'].get('class_name') == class_name and r['payload'].get('academic_year') == year and r['payload'].get('term') == term]
+        if not conn.execute('SELECT 1 FROM classes WHERE name=?', (class_name,)).fetchone() or not year or term not in ('Term 1', 'Term 2', 'Term 3'):
+            flash('Choose a class, academic year and term.', 'error')
+        elif not items:
+            flash('No fee items are set for that class, year and term. Add them under Fee Structures first.', 'error')
+        elif due and not _parse_date(due):
+            flash('Enter a valid due date.', 'error')
+        else:
+            total = round(sum(_num(i['payload'].get('amount_cedis')) for i in items), 2)
+            due_date = due or next((i['payload'].get('due_date') for i in items if i['payload'].get('due_date')), '') or date.today().isoformat()
+            desc = ('Term fees: ' + ', '.join(i['payload'].get('item_name', '') for i in items))[:200]
+            made = skipped = 0
+            for s in conn.execute("SELECT s.id FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND c.name=? ORDER BY s.id", (class_name,)).fetchall():
+                if conn.execute("SELECT 1 FROM fee_invoices WHERE student_id=? AND academic_year=? AND term=? AND description LIKE 'Term fees:%'", (s['id'], year, term)).fetchone():
+                    skipped += 1; continue
+                discount = _scholarship_discount(s['id'], year, term, total)
+                inv = SCHOOL_CODE + '-INV-' + datetime.now().strftime('%Y%m%d') + '-' + secrets.token_hex(3).upper()
+                conn.execute('INSERT INTO fee_invoices(invoice_no,student_id,academic_year,term,description,amount,discount,due_date,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
+                             (inv, s['id'], year, term, desc, total, discount, due_date, current_user()['id']))
+                made += 1
+            conn.commit(); audit('generate', 'invoice', None, f'{class_name} {year} {term}: {made} created, {skipped} skipped')
+            result = {'made': made, 'skipped': skipped, 'total': total, 'class_name': class_name}
+            flash(f'{made} invoice(s) created for {class_name} ({total:.2f} each before discounts). {skipped} student(s) already had term fees and were skipped.', 'success')
+    return render_template('fees_generate.html', classes=classes, result=result, form=request.form)
+
+def _arrears_data(class_name='', year='', term='', only_owing=True):
+    conn = db(); today = date.today().isoformat()
+    sql = "SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name,s.guardian_name,s.guardian_phone FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active'"
+    args = []
+    if class_name: sql += ' AND c.name=?'; args.append(class_name)
+    students = conn.execute(sql + ' ORDER BY c.id,s.last_name,s.first_name', args).fetchall()
+    refunds = {}
+    for r in _records('refunds'):
+        if r['payload'].get('refund_status') in ('Approved', 'Paid'): refunds[r['student_id']] = refunds.get(r['student_id'], 0) + _num(r['payload'].get('amount_cedis'))
+    inv_sql = '''SELECT i.*,COALESCE((SELECT SUM(f.amount) FROM fees f WHERE f.student_id=i.student_id AND f.purpose=i.invoice_no),0) paid FROM fee_invoices i WHERE 1=1'''
+    inv_args = []
+    if year: inv_sql += ' AND i.academic_year=?'; inv_args.append(year)
+    if term: inv_sql += ' AND i.term=?'; inv_args.append(term)
+    by_student = {}
+    for i in conn.execute(inv_sql, inv_args).fetchall(): by_student.setdefault(i['student_id'], []).append(i)
+    rows = []
+    for s in students:
+        invs = by_student.get(s['id'], [])
+        if not invs: continue
+        billed = sum(float(i['amount']) for i in invs); discount = sum(float(i['discount']) for i in invs); paid = sum(float(i['paid']) for i in invs)
+        balance = sum(max(0.0, float(i['amount']) - float(i['discount']) - float(i['paid'])) for i in invs)
+        overdue = sum(max(0.0, float(i['amount']) - float(i['discount']) - float(i['paid'])) for i in invs if i['due_date'] < today)
+        if only_owing and balance <= 0.004: continue
+        rows.append({'student': s, 'billed': round(billed, 2), 'discount': round(discount, 2), 'paid': round(paid, 2), 'balance': round(balance, 2), 'overdue': round(overdue, 2), 'refunded': round(refunds.get(s['id'], 0), 2), 'invoices': len(invs)})
+    totals = {k: round(sum(r[k] for r in rows), 2) for k in ('billed', 'discount', 'paid', 'balance', 'overdue', 'refunded')}
+    return rows, totals
+
+def _arrears_args():
+    class_name, year, term = request.args.get('class_name', '').strip(), request.args.get('academic_year', '').strip(), request.args.get('term', '').strip()
+    if term and term not in ('Term 1', 'Term 2', 'Term 3'): abort(400)
+    return class_name, year, term, request.args.get('show', 'owing') != 'all'
+
+@app.route('/fees/arrears')
+@roles_required('Administrator','Accountant','Proprietor','Headteacher')
+def fees_arrears():
+    class_name, year, term, only_owing = _arrears_args()
+    rows, totals = _arrears_data(class_name, year, term, only_owing)
+    return render_template('arrears.html', rows=rows, totals=totals, class_name=class_name, year=year, term=term, only_owing=only_owing,
+                           classes=db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall())
+
+@app.route('/fees/arrears.csv')
+@roles_required('Administrator','Accountant','Proprietor','Headteacher')
+def fees_arrears_csv():
+    class_name, year, term, only_owing = _arrears_args()
+    rows, totals = _arrears_data(class_name, year, term, only_owing)
+    out = io.StringIO(); w = csv.writer(out)
+    w.writerow(['Admission number', 'Student', 'Class', 'Guardian', 'Guardian phone', 'Billed', 'Discount', 'Paid', 'Outstanding', 'Overdue', 'Refunded'])
+    for r in rows:
+        s = r['student']
+        w.writerow([_csv_safe(x) for x in [s['admission_no'], f"{s['first_name']} {s['last_name']}", s['class_name'] or '', s['guardian_name'] or '', s['guardian_phone'] or '']] + [f"{r[k]:.2f}" for k in ('billed', 'discount', 'paid', 'balance', 'overdue', 'refunded')])
+    w.writerow(['Total', '', '', '', ''] + [f"{totals[k]:.2f}" for k in ('billed', 'discount', 'paid', 'balance', 'overdue', 'refunded')])
+    audit('export', 'arrears', None, 'Exported fee arrears CSV')
+    resp = make_response(out.getvalue()); resp.headers['Content-Type'] = 'text/csv; charset=utf-8'
+    resp.headers['Content-Disposition'] = f'attachment; filename=fee_arrears_{date.today().isoformat()}.csv'
+    return resp
+
+def _csv_safe(v):
+    v = str(v)
+    return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v
+
+@app.route('/fees/cashbook')
+@roles_required(*FINANCE_VIEW_ROLES)
+def cashbook():
+    today = date.today()
+    start = request.args.get('start_date', today.replace(day=1).isoformat()).strip(); end = request.args.get('end_date', today.isoformat()).strip()
+    if not _parse_date(start) or not _parse_date(end) or start > end: abort(400)
+    entries = []
+    for f in db().execute('SELECT f.*,s.first_name,s.last_name FROM fees f JOIN students s ON s.id=f.student_id').fetchall():
+        entries.append((f['payment_date'], 'Fee receipt', f"{f['receipt_no']} · {f['first_name']} {f['last_name']} · {f['purpose']}", float(f['amount']), 0.0))
+    for r in _records('finance'):
+        p = r['payload']; amt = _num(p.get('amount_cedis'))
+        entries.append((r['event_date'] or '', p.get('transaction_type', ''), f"{p.get('category','')} · {p.get('description','')}", amt if p.get('transaction_type') == 'Income' else 0.0, amt if p.get('transaction_type') == 'Expenditure' else 0.0))
+    names = {s['id']: f"{s['first_name']} {s['last_name']}" for s in db().execute('SELECT id,first_name,last_name FROM students').fetchall()}
+    for r in _records('refunds'):
+        if r['payload'].get('refund_status') == 'Paid':
+            entries.append((r['event_date'] or '', 'Refund', f"Refund to {names.get(r['student_id'], 'student')} · {r['payload'].get('refund_reason','')}", 0.0, _num(r['payload'].get('amount_cedis'))))
+    entries.sort(key=lambda e: e[0])
+    opening = round(sum(e[3] - e[4] for e in entries if e[0] < start), 2)
+    balance, rows = opening, []
+    for e in entries:
+        if start <= e[0] <= end:
+            balance = round(balance + e[3] - e[4], 2); rows.append({'date': e[0], 'kind': e[1], 'text': e[2], 'money_in': e[3], 'money_out': e[4], 'balance': balance})
+    totals = {'in': round(sum(r['money_in'] for r in rows), 2), 'out': round(sum(r['money_out'] for r in rows), 2)}
+    return render_template('cashbook.html', rows=rows, opening=opening, closing=balance, totals=totals, start=start, end=end)
+
+# -- transcripts -----------------------------------------------------------------------------------------
+@app.route('/students/<int:student_id>/transcript')
+@roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
+def transcript(student_id):
+    s = db().execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?', (student_id,)).fetchone()
+    if not s: abort(404)
+    sc = class_scope(current_user())
+    if sc is not None and s['class_name'] not in sc: abort(403)
+    scale = _grade_scale(); periods = {}
+    for row in db().execute("SELECT payload_json FROM school_records WHERE module_key='assessments' AND student_id=?", (student_id,)).fetchall():
+        p = _payload_of(row); periods.setdefault((p.get('academic_year', ''), p.get('term', '')), None)
+    terms = []
+    for (year, term) in sorted(periods):
+        marks = _student_marks(student_id, year, term)
+        if not marks: continue
+        subj = []
+        for name, vals in sorted(marks.items()):
+            avg = sum(v[0] for v in vals) / len(vals); grade, remark = _grade_for(avg, scale)
+            subj.append({'name': name, 'average': avg, 'grade': grade, 'remark': remark})
+        overall = sum(x['average'] for x in subj) / len(subj)
+        terms.append({'year': year, 'term': term, 'subjects': subj, 'average': overall, 'grade': _grade_for(overall, scale)[0]})
+    audit('view', 'transcript', student_id, 'Opened transcript')
+    return render_template('transcript.html', student=s, terms=terms, scale=scale, scale_note=_scale_note(scale), generated=date.today().isoformat())
+
+# -- library overdue -------------------------------------------------------------------------------------
+def _open_loans():
+    recs = sorted(_records('library'), key=lambda r: (r['event_date'] or '', r['id']))
+    loans = []; today = date.today()
+    for r in recs:
+        p = r['payload']; kind = p.get('transaction_type')
+        book = (p.get('book_code') or p.get('book_title', '')).strip().casefold()
+        who = (p.get('borrower_admission_no') or p.get('borrower_name', '')).strip().casefold()
+        if kind == 'Book issued':
+            loans.append({'record': r, 'book': book, 'who': who})
+        elif kind in ('Book returned', 'Lost'):
+            for i, loan in enumerate(loans):
+                if loan['book'] == book and (not who or loan['who'] == who):
+                    del loans[i]; break
+    out = []
+    for loan in loans:
+        p = loan['record']['payload']; due = _parse_date(p.get('due_date'))
+        days = (today - due).days if due and due < today else 0
+        out.append({'id': loan['record']['id'], 'title': p.get('book_title', ''), 'code': p.get('book_code', ''), 'borrower': p.get('borrower_name', ''), 'admission_no': p.get('borrower_admission_no', ''),
+                    'issued': loan['record']['event_date'] or '', 'due': p.get('due_date', ''), 'days_overdue': days, 'fine': round(days * LIBRARY_FINE_PER_DAY, 2)})
+    return sorted(out, key=lambda x: (-x['days_overdue'], x['due']))
+
+@app.route('/library/overdue')
+@roles_required('Administrator','Headteacher','Librarian')
+def library_overdue():
+    loans = _open_loans()
+    return render_template('overdue.html', loans=loans, overdue=[x for x in loans if x['days_overdue']], fine_rate=LIBRARY_FINE_PER_DAY)
+
+@app.route('/library/overdue/<int:record_id>/notice')
+@roles_required('Administrator','Headteacher','Librarian')
+def overdue_notice(record_id):
+    loan = next((x for x in _open_loans() if x['id'] == record_id and x['days_overdue']), None)
+    if not loan: abort(404)
+    return render_template('overdue_notice.html', loan=loan, fine_rate=LIBRARY_FINE_PER_DAY, today=date.today().isoformat())
+
+# -- absence alerts --------------------------------------------------------------------------------------
+@app.route('/reports/absence-alerts')
+@roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
+def absence_alerts():
+    try: days = int(request.args.get('days', '14')); minimum = int(request.args.get('minimum', '3'))
+    except ValueError: abort(400)
+    if not 1 <= days <= 120 or not 1 <= minimum <= 60: abort(400)
+    sc = class_scope(current_user())
+    if sc is not None and not sc: abort(403)
+    since = (date.today() - timedelta(days=days)).isoformat(); counts = {}
+    for r in db().execute("SELECT student_id,class_name,event_date,payload_json FROM school_records WHERE module_key='attendance' AND event_date>=? AND student_id IS NOT NULL", (since,)).fetchall():
+        if _payload_of(r).get('attendance_status') != 'Absent': continue
+        if sc is not None and r['class_name'] not in sc: continue
+        counts.setdefault(r['student_id'], []).append(r['event_date'])
+    rows = []
+    for sid, dates in counts.items():
+        if len(dates) < minimum: continue
+        s = db().execute("SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=? AND s.status='Active'", (sid,)).fetchone()
+        if s: rows.append({'student': s, 'count': len(dates), 'last': max(dates), 'dates': sorted(dates)})
+    rows.sort(key=lambda x: (-x['count'], x['student']['last_name']))
+    return render_template('absence_alerts.html', rows=rows, days=days, minimum=minimum, since=since)
+
+# -- printable timetable ---------------------------------------------------------------------------------
+@app.route('/timetable/print')
+@roles_required('Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher')
+def timetable_print():
+    sc = class_scope(current_user())
+    if sc is not None and not sc: abort(403)
+    class_name = request.args.get('class_name', '').strip(); year = request.args.get('academic_year', '').strip(); term = request.args.get('term', '').strip()
+    if class_name and sc is not None and class_name not in sc: abort(403)
+    classes = [c['name'] for c in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall() if sc is None or c['name'] in sc]
+    grid = None; slots = []
+    if class_name:
+        cells = {}
+        for r in _records('timetable'):
+            p = r['payload']
+            if r['class_name'] != class_name or (year and p.get('academic_year') != year) or (term and p.get('term') != term): continue
+            slot = (p.get('start_time', ''), p.get('end_time', '')); cells.setdefault((slot, p.get('day')), []).append(p)
+        slots = sorted({k[0] for k in cells})
+        grid = [{'slot': sl, 'cells': [cells.get((sl, d), []) for d in ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday')]} for sl in slots]
+    return render_template('timetable_print.html', classes=classes, class_name=class_name, year=year, term=term, grid=grid,
+                           days=['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'])
+
+# -- admissions: approval history and offer letter -------------------------------------------------------
+def _record_admission_history(record_id, status, old_status):
+    if status == old_status: return
+    note = (db().execute("SELECT payload_json FROM school_records WHERE id=?", (record_id,)).fetchone() or {'payload_json': '{}'})['payload_json']
+    db().execute('INSERT INTO admission_history(record_id,status,previous_status,changed_by,notes) VALUES(?,?,?,?,?)',
+                 (record_id, status, old_status, current_user()['id'], _payload_of({'payload_json': note}).get('decision_notes', '')))
+    db().commit()
+
+def _admission_row(record_id):
+    row = db().execute("SELECT * FROM school_records WHERE id=? AND module_key='admissions'", (record_id,)).fetchone()
+    if not row: abort(404)
+    return row
+
+@app.route('/modules/admissions/<int:record_id>/history')
+@roles_required('Administrator','Headteacher','Admissions Officer')
+def admission_history(record_id):
+    row = _admission_row(record_id)
+    history = db().execute('SELECT h.*,u.full_name FROM admission_history h LEFT JOIN users u ON u.id=h.changed_by WHERE h.record_id=? ORDER BY h.id', (record_id,)).fetchall()
+    return render_template('admission_history.html', record=row, p=_payload_of(row), history=history)
+
+@app.route('/modules/admissions/<int:record_id>/letter')
+@roles_required('Administrator','Headteacher','Admissions Officer')
+def admission_letter(record_id):
+    row = _admission_row(record_id); p = _payload_of(row)
+    if row['status'] not in ('Accepted', 'Enrolled'): flash('An offer letter can only be printed for an accepted or enrolled applicant.', 'error'); return redirect(url_for('module_list', key='admissions'))
+    audit('view', 'admissions', record_id, 'Opened admission letter')
+    return render_template('admission_letter.html', record=row, p=p, today=date.today().isoformat())
+
+# -- backup restore --------------------------------------------------------------------------------------
+def _dump_sql():
+    source = sqlite3.connect(DB_PATH, timeout=15); target = sqlite3.connect(':memory:')
+    try:
+        source.backup(target)
+        return '\n'.join(target.iterdump())
+    finally:
+        source.close(); target.close()
+
+RESTORE_REQUIRED_TABLES = {'users', 'students', 'classes', 'fees', 'school_records', 'audit_log'}
+
+@app.route('/admin/restore', methods=['GET', 'POST'])
+@roles_required('Administrator')
+def restore_backup():
+    if request.method == 'POST':
+        upload = request.files.get('backup_file')
+        if request.form.get('confirm', '').strip() != 'RESTORE':
+            flash('Type RESTORE in the confirmation box.', 'error'); return redirect(url_for('restore_backup'))
+        if not upload or not upload.filename.lower().endswith('.sql'):
+            flash('Choose a .sql backup file downloaded from this system.', 'error'); return redirect(url_for('restore_backup'))
+        raw = upload.read(40 * 1024 * 1024 + 1)
+        if len(raw) > 40 * 1024 * 1024: flash('The backup file is too large.', 'error'); return redirect(url_for('restore_backup'))
+        try: text = raw.decode('utf-8')
+        except UnicodeDecodeError: flash('That file is not a valid backup.', 'error'); return redirect(url_for('restore_backup'))
+        temp = sqlite3.connect(':memory:')
+        def authorizer(action, arg1, arg2, dbname, source):
+            if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH): return sqlite3.SQLITE_DENY
+            if action == sqlite3.SQLITE_PRAGMA and str(arg1).lower() != 'foreign_keys': return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        try:
+            temp.set_authorizer(authorizer); temp.executescript(text); temp.set_authorizer(None)
+            tables = {r[0] for r in temp.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if not RESTORE_REQUIRED_TABLES <= tables: raise ValueError('The file is missing school tables.')
+            if temp.execute("SELECT COUNT(*) FROM users WHERE role='Administrator' AND active=1").fetchone()[0] < 1: raise ValueError('The backup has no active Administrator account.')
+            if temp.execute('PRAGMA integrity_check').fetchone()[0] != 'ok': raise ValueError('The backup failed an integrity check.')
+        except (sqlite3.Error, ValueError) as exc:
+            temp.close(); flash(f'The file was not restored because it is not a valid school backup ({exc}). Nothing was changed.', 'error'); return redirect(url_for('restore_backup'))
+        # Keep a safety copy of the current data before replacing it.
+        safety_dir = os.path.join(document_upload_dir(), '_backups'); os.makedirs(safety_dir, exist_ok=True)
+        safety = os.path.join(safety_dir, f"before_restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sql")
+        with open(safety, 'w', encoding='utf-8') as fh: fh.write(_dump_sql())
+        destination = sqlite3.connect(DB_PATH, timeout=30)
+        try: temp.backup(destination)
+        finally: destination.close(); temp.close()
+        init_db()
+        try: audit('restore', 'database', None, f'Database restored from {upload.filename}. Safety copy: {os.path.basename(safety)}')
+        except sqlite3.Error: pass
+        session.clear()
+        flash('The backup was restored. Please sign in again. A safety copy of the previous data was kept on the server.', 'success')
+        return redirect(url_for('login'))
+    return render_template('restore.html')
+
+# ======================================================================================================
+# Version 4 additions: SMS (Arkesel), email (SMTP) and mobile money (Paystack). All switched off until
+# the school adds the settings described in integrations.py and INTEGRATIONS_SETUP.md.
+# ======================================================================================================
+
+MAX_MESSAGE_RECIPIENTS = 500
+COMMS_ROLES = ('Administrator', 'Headteacher', 'Proprietor')
+PLACEHOLDERS = ('student', 'guardian', 'class', 'balance', 'school')
+MOMO_PENDING = ('Initiating', 'Pending', 'OTP needed')
+
+
+@app.context_processor
+def _integration_flags():
+    s = INT.status()
+    return {'sms_ready': s['sms']['ready'], 'email_ready': s['email']['ready'], 'momo_ready': s['momo']['ready']}
+
+
+def _log_message(channel, recipient, subject, body, ok, ref='', error='', student_id=None):
+    u = current_user()
+    db().execute('INSERT INTO message_log(channel,recipient,subject,body,status,provider_ref,error,student_id,sent_by) VALUES(?,?,?,?,?,?,?,?,?)',
+                 (channel, recipient, (subject or '')[:200], body[:1000], 'Sent' if ok else 'Failed', ref, (error or '')[:300], student_id, u['id'] if u else None))
+
+
+def _fill(template, values):
+    """Replace {student}, {guardian}, {class}, {balance} and {school}. Anything else is left exactly as typed."""
+    return re.sub(r'\{(' + '|'.join(PLACEHOLDERS) + r')\}', lambda m: str(values.get(m.group(1), '')), template)
+
+
+def _audience_groups(audience, class_name='', student_id=None):
+    """People to contact, one entry per phone number (a parent with several children gets one message)."""
+    conn = db(); entries = []
+    if audience == 'staff':
+        for r in _records('staff'):
+            p = r['payload']
+            if p.get('employment_status') in ('Separated', 'Suspended'): continue
+            entries.append({'name': p.get('full_name', r['title']), 'phone': INT.normalize_phone(p.get('phone')), 'email': p.get('email', '') if INT.valid_email(p.get('email')) else '',
+                            'students': [], 'classes': [], 'balance': 0.0, 'student_id': None, 'key': f"staff-{r['id']}"})
+    else:
+        sql = "SELECT s.id,s.first_name,s.last_name,s.guardian_name,s.guardian_phone,s.guardian_email,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active'"
+        args = []
+        if audience == 'class': sql += ' AND c.name=?'; args.append(class_name)
+        elif audience == 'student': sql += ' AND s.id=?'; args.append(student_id)
+        students = conn.execute(sql + ' ORDER BY s.last_name,s.first_name', args).fetchall()
+        owing = {}
+        if audience == 'owing':
+            rows, _ = _arrears_data(class_name, '', '', True)
+            owing = {r['student']['id']: r['balance'] for r in rows}
+            students = [s for s in students if s['id'] in owing]
+        for s in students:
+            entries.append({'name': s['guardian_name'] or 'Parent/Guardian', 'phone': INT.normalize_phone(s['guardian_phone']), 'email': s['guardian_email'] if INT.valid_email(s['guardian_email']) else '',
+                            'students': [f"{s['first_name']} {s['last_name']}"], 'classes': [s['class_name'] or ''], 'balance': owing.get(s['id'], 0.0), 'student_id': s['id'],
+                            'key': ('p' + INT.normalize_phone(s['guardian_phone'])) if INT.normalize_phone(s['guardian_phone']) else f"s-{s['id']}"})
+    groups = {}
+    for e in entries:
+        g = groups.setdefault(e['key'], dict(e, students=[], classes=[], balance=0.0))
+        g['students'] += e['students']; g['classes'] += [c for c in e['classes'] if c and c not in g['classes']]; g['balance'] += e['balance']
+        g['email'] = g['email'] or e['email']
+    return list(groups.values())
+
+
+def _group_values(g):
+    return {'student': ' and '.join(g['students']), 'guardian': g['name'], 'class': ', '.join(g['classes']), 'balance': f"GHS {g['balance']:.2f}" if g['balance'] else '', 'school': 'Kings Gate International School'}
+
+
+def _deliver(channel, targets, subject, template):
+    """targets: groups. Sends and logs. Returns counts."""
+    sent = failed = 0
+    if channel in ('sms', 'both'):
+        pairs = [(g['phone'], _fill(template, _group_values(g))) for g in targets if g['phone']]
+        owners = [g for g in targets if g['phone']]
+        if pairs:
+            for person, (number, text), res in zip(owners, pairs, INT.send_sms(pairs)):
+                _log_message('sms', number, '', text, res['ok'], res['ref'], res['error'], person.get('student_id'))
+                sent += res['ok']; failed += (not res['ok'])
+    if channel in ('email', 'both'):
+        for person in targets:
+            if not person['email']: continue
+            text = _fill(template, _group_values(person)); subj = _fill(subject, _group_values(person))
+            try: INT.send_email(person['email'], subj, text); _log_message('email', person['email'], subj, text, True, '', '', person.get('student_id')); sent += 1
+            except INT.IntegrationError as exc: _log_message('email', person['email'], subj, text, False, '', str(exc), person.get('student_id')); failed += 1
+    db().commit()
+    return sent, failed
+
+
+@app.route('/communications', methods=['GET', 'POST'])
+@roles_required(*COMMS_ROLES)
+def communications():
+    conn = db()
+    classes = [c['name'] for c in conn.execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall()]
+    students = conn.execute("SELECT id,admission_no,first_name,last_name FROM students WHERE status='Active' ORDER BY last_name,first_name").fetchall()
+    form = {'audience': 'class', 'channel': 'sms', 'class_name': '', 'student_id': '', 'subject': '', 'message': ''}
+    preview = result = None
+    if request.method == 'GET' and request.args.get('announcement', '').isdigit():
+        row = conn.execute("SELECT * FROM school_records WHERE id=? AND module_key='announcements'", (int(request.args['announcement']),)).fetchone()
+        if row:
+            p = _payload_of(row); aud = p.get('audience', '')
+            form.update(subject=p.get('announcement_title', ''), message=f"{p.get('announcement_title', '')}: {p.get('message', '')}"[:600],
+                        audience='staff' if aud in ('All staff', 'Teachers') else 'class' if aud == 'Specific class' and p.get('class_name') else 'all', class_name=p.get('class_name', ''))
+    if request.method == 'POST':
+        form = {k: request.form.get(k, '').strip() for k in ('audience', 'channel', 'class_name', 'student_id', 'subject', 'message')}
+        error = None
+        if form['audience'] not in ('all', 'class', 'owing', 'student', 'staff'): error = 'Choose who should receive the message.'
+        elif form['channel'] not in ('sms', 'email', 'both'): error = 'Choose how to send the message.'
+        elif not form['message'] or len(form['message']) > 600: error = 'Write a message of up to 600 characters.'
+        elif form['channel'] in ('email', 'both') and not form['subject']: error = 'Add an email subject.'
+        elif form['channel'] in ('sms', 'both') and not INT.status()['sms']['ready']: error = 'SMS is not switched on yet. See Integrations.'
+        elif form['channel'] in ('email', 'both') and not INT.status()['email']['ready']: error = 'Email is not switched on yet. See Integrations.'
+        elif form['audience'] == 'class' and form['class_name'] not in classes: error = 'Choose a class.'
+        elif form['audience'] == 'owing' and form['class_name'] and form['class_name'] not in classes: error = 'Choose a valid class.'
+        elif form['audience'] == 'student' and not form['student_id'].isdigit(): error = 'Choose a student.'
+        if error: flash(error, 'error')
+        else:
+            groups = _audience_groups(form['audience'], form['class_name'], int(form['student_id']) if form['student_id'].isdigit() else None)
+            sms_t = [g for g in groups if g['phone']] if form['channel'] in ('sms', 'both') else []
+            mail_t = [g for g in groups if g['email']] if form['channel'] in ('email', 'both') else []
+            targets = [g for g in groups if (g in sms_t) or (g in mail_t)]
+            sample = _fill(form['message'], _group_values(targets[0])) if targets else ''
+            preview = {'people': len(groups), 'sms': len(sms_t), 'email': len(mail_t), 'skipped': len(groups) - len(targets), 'sample': sample, 'segments': INT.sms_segments(sample) if sample else 0}
+            if len(targets) > MAX_MESSAGE_RECIPIENTS: flash(f'That is {len(targets)} people. Send to {MAX_MESSAGE_RECIPIENTS} or fewer at a time (choose one class).', 'error')
+            elif request.form.get('action') == 'send':
+                if request.form.get('confirm') != 'yes': flash('Tick the box to confirm you have checked the preview.', 'error')
+                elif not targets: flash('Nobody in this group has a valid phone number or email address.', 'error')
+                else:
+                    sent, failed = _deliver(form['channel'], targets, form['subject'], form['message'])
+                    audit('send', 'message', None, f"{form['channel']} to {form['audience']}: {sent} sent, {failed} failed")
+                    result = {'sent': sent, 'failed': failed}
+                    flash(f'{sent} message(s) sent, {failed} failed.', 'success' if not failed else 'warning')
+    return render_template('communications.html', form=form, classes=classes, students=students, preview=preview, result=result, max_recipients=MAX_MESSAGE_RECIPIENTS)
+
+
+@app.route('/communications/log')
+@roles_required('Administrator', 'Headteacher')
+def message_log_page():
+    status_filter = request.args.get('status', '')
+    sql = 'SELECT m.*,u.full_name sender FROM message_log m LEFT JOIN users u ON u.id=m.sent_by'
+    args = []
+    if status_filter in ('Sent', 'Failed'): sql += ' WHERE m.status=?'; args.append(status_filter)
+    rows = db().execute(sql + ' ORDER BY m.id DESC LIMIT 300', args).fetchall()
+    return render_template('message_log.html', rows=rows, status_filter=status_filter)
+
+
+@app.route('/reports/absence-alerts/<int:student_id>/sms', methods=['POST'])
+@roles_required('Administrator', 'Proprietor', 'Headteacher', 'Class Teacher', 'Subject Teacher', 'Teacher')
+def absence_sms(student_id):
+    s = db().execute("SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=? AND s.status='Active'", (student_id,)).fetchone()
+    if not s: abort(404)
+    sc = class_scope(current_user())
+    if sc is not None and s['class_name'] not in sc: abort(403)
+    back = redirect(_safe_back(url_for('absence_alerts')))
+    phone = INT.normalize_phone(s['guardian_phone'])
+    last = request.form.get('last', '')
+    if not INT.status()['sms']['ready']: flash('SMS is not switched on yet.', 'error')
+    elif not phone: flash('This student has no valid guardian phone number.', 'error')
+    else:
+        text = f"Dear {s['guardian_name'] or 'Parent/Guardian'}, {s['first_name']} {s['last_name']} has been absent from school" + (f" (last on {last})" if _parse_date(last) else '') + ". Please contact the school office. - Kings Gate International School"
+        res = INT.send_sms([(phone, text)])[0]
+        _log_message('sms', phone, '', text, res['ok'], res['ref'], res['error'], student_id); db().commit()
+        audit('send', 'message', student_id, 'Absence SMS ' + ('sent' if res['ok'] else 'failed'))
+        flash('Message sent to the guardian.' if res['ok'] else f"The message was not sent: {res['error']}", 'success' if res['ok'] else 'error')
+    return back
+
+
+def _safe_back(default):
+    """Go back to the page the user came from, but only when it is on this same site."""
+    ref = request.referrer or ''
+    parts = urlparse(ref)
+    if parts.netloc == request.host and parts.path.startswith('/'):
+        return parts.path + ('?' + parts.query if parts.query else '')
+    return default
+
+
+def _send_receipt_sms(student, amount, receipt_no):
+    """Best effort: a failed SMS must never undo a recorded payment."""
+    try:
+        phone = INT.normalize_phone(student['guardian_phone'])
+        if not phone or not INT.status()['sms']['ready']: return False
+        text = f"Kings Gate International School: we received GHS {amount:.2f} for {student['first_name']} {student['last_name']}. Receipt {receipt_no}. Thank you."
+        res = INT.send_sms([(phone, text)])[0]
+        _log_message('sms', phone, '', text, res['ok'], res['ref'], res['error'], student['id']); db().commit()
+        return res['ok']
+    except Exception:
+        app.logger.exception('Receipt SMS failed')
+        return False
+
+
+# -- integrations status and test sends ------------------------------------------------------------------
+@app.route('/admin/integrations')
+@roles_required('Administrator')
+def integrations_page():
+    return render_template('integrations.html', st=INT.status(), bk=INT.backup_email_status(), bk_state=backup_mail_state(), webhook_url=request.url_root.rstrip('/') + '/webhooks/paystack')
+
+
+@app.route('/admin/integrations/send-backup', methods=['POST'])
+@roles_required('Administrator')
+def integrations_send_backup():
+    auto_backup(force=True)
+    latest = sorted(f for f in os.listdir(backup_dir()) if re.fullmatch(r'school_\d{4}-\d{2}-\d{2}\.db', f))
+    if not latest: flash('The backup could not be made. See the server log.', 'error')
+    else:
+        ok, msg = email_backup_file(os.path.join(backup_dir(), latest[-1]))
+        audit('backup_email', 'database', None, 'Sent' if ok else 'Failed: ' + msg[:150])
+        flash(msg, 'success' if ok else 'error')
+    return redirect(url_for('integrations_page'))
+
+
+@app.route('/admin/integrations/test-sms', methods=['POST'])
+@roles_required('Administrator')
+def integrations_test_sms():
+    phone = INT.normalize_phone(request.form.get('phone', ''))
+    if not phone: flash('Enter a valid Ghana mobile number, for example 0244123456.', 'error')
+    else:
+        try:
+            text = 'Test message from the Kings Gate International School system.'
+            res = INT.send_sms([(phone, text)])[0]
+            _log_message('sms', phone, '', text, res['ok'], res['ref'], res['error']); db().commit()
+            flash('Test SMS accepted by the provider.' if res['ok'] else f"The provider refused it: {res['error']}", 'success' if res['ok'] else 'error')
+        except INT.IntegrationError as exc: flash(str(exc), 'error')
+    return redirect(url_for('integrations_page'))
+
+
+@app.route('/admin/integrations/test-email', methods=['POST'])
+@roles_required('Administrator')
+def integrations_test_email():
+    to = request.form.get('email', '').strip()
+    try:
+        INT.send_email(to, 'Test email from the school system', 'This is a test message from the Kings Gate International School system.')
+        _log_message('email', to, 'Test email', 'Test message', True); db().commit(); flash('Test email sent.', 'success')
+    except INT.IntegrationError as exc:
+        _log_message('email', to, 'Test email', 'Test message', False, '', str(exc)); db().commit(); flash(str(exc), 'error')
+    return redirect(url_for('integrations_page'))
+
+
+# -- mobile money ----------------------------------------------------------------------------------------
+def _portal_linked_ids(user):
+    conn = db()
+    if user['role'] == 'Student': return [user['student_id']] if user['student_id'] else []
+    ids = [r['student_id'] for r in conn.execute('SELECT student_id FROM parent_children WHERE user_id=?', (user['id'],)).fetchall()]
+    return ids or ([user['student_id']] if user['student_id'] else [])
+
+
+def _invoice_balance(conn, student_id, invoice_no):
+    inv = conn.execute('''SELECT i.*,COALESCE((SELECT SUM(f.amount) FROM fees f WHERE f.student_id=i.student_id AND f.purpose=i.invoice_no),0) paid
+                          FROM fee_invoices i WHERE i.invoice_no=? AND i.student_id=?''', (invoice_no, student_id)).fetchone()
+    return (inv, round(max(0.0, float(inv['amount']) - float(inv['discount']) - float(inv['paid'])), 2)) if inv else (None, 0.0)
+
+
+@app.route('/portal/pay', methods=['POST'])
+@roles_required('Parent/Guardian', 'Student')
+def portal_pay():
+    user = current_user(); conn = db()
+    sid_raw = request.form.get('student_id', '')
+    if not sid_raw.isdigit() or int(sid_raw) not in _portal_linked_ids(user): abort(403)
+    sid = int(sid_raw); back = redirect(url_for('portal', student_id=sid))
+    if not INT.status()['momo']['ready']: flash('Paying by mobile money is not available yet. Please pay at the school office.', 'error'); return back
+    inv, balance = _invoice_balance(conn, sid, request.form.get('invoice_no', ''))
+    try: amount = round(float(request.form.get('amount', '')), 2)
+    except ValueError: amount = 0
+    phone = INT.normalize_phone(request.form.get('phone', ''))
+    network = request.form.get('network', '') or INT.network_of(phone)
+    student = conn.execute('SELECT * FROM students WHERE id=?', (sid,)).fetchone()
+    email = student['guardian_email'] if INT.valid_email(student['guardian_email']) else os.environ.get('MOMO_FALLBACK_EMAIL', '').strip()
+    if not inv: flash('Choose one of the invoices shown.', 'error')
+    elif balance <= 0: flash('That invoice is already paid.', 'error')
+    elif not math.isfinite(amount) or amount <= 0 or amount > balance + 0.004: flash(f'Enter an amount between GH₵ 0.01 and the balance of GH₵ {balance:.2f}.', 'error')
+    elif not phone: flash('Enter a valid Ghana mobile money number, for example 0244123456.', 'error')
+    elif network not in INT.NETWORK_NAMES: flash('Choose the mobile money network for this number.', 'error')
+    elif not INT.valid_email(email): flash('The school has no email address on file for payments. Please pay at the school office.', 'error')
+    elif conn.execute("SELECT 1 FROM momo_payments WHERE invoice_no=? AND status IN ('Initiating','Pending','OTP needed') AND created_at>=datetime('now','-15 minutes')", (inv['invoice_no'],)).fetchone():
+        flash('A payment for this invoice is already waiting for approval on a phone. Approve it, or wait 15 minutes before trying again.', 'warning')
+    else:
+        ref = SCHOOL_CODE + '-MM-' + secrets.token_hex(6).upper()
+        cur = conn.execute('INSERT INTO momo_payments(reference,student_id,invoice_no,amount,phone,network,status,provider,initiated_by) VALUES(?,?,?,?,?,?,?,?,?)',
+                           (ref, sid, inv['invoice_no'], amount, phone, network, 'Initiating', 'paystack', user['id'])); conn.commit()
+        try:
+            res = INT.momo_charge(ref, amount, phone, email, network)
+        except INT.IntegrationError as exc:
+            conn.execute("UPDATE momo_payments SET status='Failed',message=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (str(exc)[:300], cur.lastrowid)); conn.commit()
+            audit('momo_request', 'momo_payment', cur.lastrowid, 'Request failed'); flash(f'The payment could not be started: {exc}', 'error'); return back
+        state = {'pending': 'Pending', 'otp': 'OTP needed', 'success': 'Pending', 'failed': 'Failed'}[res['status']]
+        conn.execute('UPDATE momo_payments SET status=?,message=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (state, res['message'], cur.lastrowid)); conn.commit()
+        audit('momo_request', 'momo_payment', cur.lastrowid, f'GHS {amount:.2f} on {inv["invoice_no"]}')
+        if res['status'] == 'failed': flash('The payment was declined. Please try again or pay at the school office.', 'error')
+        else: flash(res['message'] or 'Check your phone and approve the payment request. Your receipt appears here once the payment is confirmed.', 'success')
+    return back
+
+
+def _momo_settle(reference, amount_pesewas, currency):
+    """Record a confirmed mobile money payment exactly once. Returns 'recorded', 'already', 'mismatch' or 'unknown'."""
+    conn = db(); row = conn.execute('SELECT * FROM momo_payments WHERE reference=?', (reference,)).fetchone()
+    if not row: return 'unknown'
+    if row['status'] == 'Success': return 'already'
+    if currency != 'GHS' or int(amount_pesewas) != int(round(float(row['amount']) * 100)):
+        conn.execute("UPDATE momo_payments SET status='Mismatch',message=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (f'Provider reported {amount_pesewas} pesewas in {currency}; expected {int(round(float(row["amount"]) * 100))}.', row['id'])); conn.commit()
+        audit('momo_mismatch', 'momo_payment', row['id'], 'Amount or currency did not match. Not recorded.'); return 'mismatch'
+    if conn.execute("UPDATE momo_payments SET status='Success',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status<>'Success'", (row['id'],)).rowcount != 1:
+        conn.rollback(); return 'already'
+    _, balance = _invoice_balance(conn, row['student_id'], row['invoice_no'])
+    amount = round(float(row['amount']), 2)
+    linked = amount <= balance + 0.004
+    purpose = row['invoice_no'] if linked else f"Mobile money {reference}"
+    note = f"Mobile money ({INT.NETWORK_NAMES.get(row['network'], 'mobile money')}) via Paystack, reference {reference}." + ('' if linked else f" Invoice {row['invoice_no']} was already paid or reduced, so this payment is not linked to it: please review.")
+    receipt = SCHOOL_CODE + '-R-' + datetime.now().strftime('%Y%m%d%H%M%S') + '-' + secrets.token_hex(2).upper()
+    cur = conn.execute('INSERT INTO fees(receipt_no,student_id,amount,payment_date,payment_method,purpose,received_by,notes) VALUES(?,?,?,?,?,?,?,?)',
+                       (receipt, row['student_id'], amount, date.today().isoformat(), 'Mobile Money', purpose, 'Mobile money (Paystack)', note))
+    conn.execute('UPDATE momo_payments SET fee_id=? WHERE id=?', (cur.lastrowid, row['id'])); conn.commit()
+    audit('momo_received', 'fee', cur.lastrowid, f'{receipt} for {reference}')
+    student = conn.execute('SELECT * FROM students WHERE id=?', (row['student_id'],)).fetchone()
+    _send_receipt_sms(student, amount, receipt)
+    return 'recorded'
+
+
+def _momo_check(row):
+    """Ask the provider about a pending payment and update it. Returns a short state word."""
+    v = INT.momo_verify(row['reference'])
+    if v['status'] == 'success': return _momo_settle(row['reference'], v['amount_pesewas'], v['currency'])
+    if v['status'] in ('failed', 'abandoned', 'reversed'):
+        db().execute("UPDATE momo_payments SET status='Failed',message=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status<>'Success'", (f"Provider status: {v['status']}", row['id'])); db().commit()
+        return 'failed'
+    return 'waiting'
+
+
+@app.route('/webhooks/paystack', methods=['POST'])
+def paystack_webhook():
+    raw = request.get_data()
+    if not INT.webhook_signature_ok(raw, request.headers.get('X-Paystack-Signature', '')): abort(401)
+    try: event = json.loads(raw)
+    except ValueError: abort(400)
+    data = (event or {}).get('data') or {}; reference = str(data.get('reference', ''))
+    if event.get('event') == 'charge.success' and reference:
+        _momo_settle(reference, data.get('amount') or 0, str(data.get('currency', '')))
+    elif event.get('event') == 'charge.failed' and reference:
+        db().execute("UPDATE momo_payments SET status='Failed',message=?,updated_at=CURRENT_TIMESTAMP WHERE reference=? AND status<>'Success'", (str(data.get('gateway_response', 'Payment failed'))[:300], reference)); db().commit()
+    return {'ok': True}, 200
+
+
+@app.route('/portal/pay/<int:payment_id>/check', methods=['POST'])
+@roles_required('Parent/Guardian', 'Student')
+def portal_pay_check(payment_id):
+    row = db().execute('SELECT * FROM momo_payments WHERE id=?', (payment_id,)).fetchone()
+    if not row or row['student_id'] not in _portal_linked_ids(current_user()): abort(404)
+    try:
+        state = _momo_check(row) if row['status'] in MOMO_PENDING else 'done'
+        flash({'recorded': 'Payment confirmed. Your receipt is in the list below.', 'already': 'This payment is already recorded.', 'failed': 'The payment did not go through.',
+               'waiting': 'Still waiting for approval on the phone.', 'done': 'This payment is already finished.', 'mismatch': 'The amount did not match. Please contact the school office.', 'unknown': 'Payment not found.'}[state], 'success' if state in ('recorded', 'already') else 'warning')
+    except INT.IntegrationError as exc: flash(str(exc), 'error')
+    return redirect(url_for('portal', student_id=row['student_id']))
+
+
+@app.route('/fees/mobile-money')
+@roles_required('Administrator', 'Accountant', 'Proprietor', 'Headteacher')
+def momo_payments_page():
+    rows = db().execute('''SELECT m.*,s.first_name,s.last_name,s.admission_no,f.receipt_no FROM momo_payments m JOIN students s ON s.id=m.student_id
+                           LEFT JOIN fees f ON f.id=m.fee_id ORDER BY m.id DESC LIMIT 300''').fetchall()
+    return render_template('momo_payments.html', rows=rows, can_verify=current_user()['role'] in ('Administrator', 'Accountant'), pending_states=MOMO_PENDING, names=INT.NETWORK_NAMES)
+
+
+@app.route('/fees/mobile-money/<int:payment_id>/verify', methods=['POST'])
+@roles_required('Administrator', 'Accountant')
+def momo_verify_now(payment_id):
+    row = db().execute('SELECT * FROM momo_payments WHERE id=?', (payment_id,)).fetchone()
+    if not row: abort(404)
+    try:
+        state = _momo_check(row) if row['status'] in MOMO_PENDING else 'done'
+        flash({'recorded': 'Payment confirmed and recorded.', 'already': 'Already recorded.', 'failed': 'The payment failed or was abandoned.', 'waiting': 'Still waiting for the payer to approve.', 'done': 'Nothing to check.', 'mismatch': 'Amount mismatch: not recorded. Contact the provider.', 'unknown': 'Not found.'}[state], 'success' if state in ('recorded', 'already') else 'warning')
+    except INT.IntegrationError as exc: flash(str(exc), 'error')
+    return redirect(url_for('momo_payments_page'))
+
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+       "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; form-action 'self'; "
+       "frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
+
 
 @app.after_request
 def security_headers(response):
@@ -1325,9 +2422,138 @@ def security_headers(response):
     response.headers.setdefault('X-Frame-Options','DENY')
     response.headers.setdefault('Referrer-Policy','strict-origin-when-cross-origin')
     response.headers.setdefault('Permissions-Policy','camera=(), microphone=(), geolocation=()')
-    if session.get('user_id'):
+    response.headers.setdefault('Content-Security-Policy', CSP)
+    response.headers.setdefault('Cross-Origin-Opener-Policy','same-origin')
+    response.headers.setdefault('Cross-Origin-Resource-Policy','same-origin')
+    if app.config['SESSION_COOKIE_SECURE']:
+        response.headers.setdefault('Strict-Transport-Security','max-age=31536000; includeSubDomains')
+    if session.get('user_id') or request.endpoint == 'login':
         response.headers['Cache-Control']='no-store, private'
     return response
+
+
+# ---- automatic safety copies -------------------------------------------------------------------------
+BACKUP_KEEP = 14
+_last_backup_check = 0.0
+
+
+def backup_dir():
+    path = os.environ.get('SCHOOL_BACKUP_DIR') or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), 'backups')
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    try: os.chmod(path, 0o700)
+    except OSError: pass
+    return path
+
+
+def auto_backup(force=False):
+    """One consistent copy of the database per day, newest 14 kept. Returns the file name or None."""
+    global _last_backup_check
+    if os.environ.get('SCHOOL_AUTO_BACKUP', '1') == '0' and not force: return None
+    if not os.path.exists(DB_PATH): return None
+    _last_backup_check = time.time()
+    folder = backup_dir(); target = os.path.join(folder, f"school_{date.today().isoformat()}.db")
+    if os.path.exists(target) and not force: return None
+    temp = target + '.partial'
+    src = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        dst = sqlite3.connect(temp)
+        try: src.backup(dst)
+        finally: dst.close()
+        os.replace(temp, target); os.chmod(target, 0o600)
+    except (sqlite3.Error, OSError):
+        app.logger.exception('Automatic backup failed')
+        try: os.remove(temp)
+        except OSError: pass
+        return None
+    finally: src.close()
+    for old in sorted(f for f in os.listdir(folder) if re.fullmatch(r'school_\d{4}-\d{2}-\d{2}\.db', f))[:-BACKUP_KEEP]:
+        try: os.remove(os.path.join(folder, old))
+        except OSError: pass
+    return os.path.basename(target)
+
+
+
+# ---- encrypted backup by e-mail --------------------------------------------------------------------------
+BACKUP_MAX_MAIL_BYTES = 20 * 1024 * 1024
+_mail_lock = threading.Lock()
+
+
+def _backup_mail_state_path(): return os.path.join(backup_dir(), 'email_state.json')
+
+
+def backup_mail_state():
+    try:
+        with open(_backup_mail_state_path(), encoding='utf-8') as fh: return json.load(fh)
+    except (OSError, ValueError): return {}
+
+
+def _save_backup_mail_state(**changes):
+    state = backup_mail_state(); state.update(changes)
+    with open(_backup_mail_state_path(), 'w', encoding='utf-8') as fh: json.dump(state, fh)
+
+
+def _encrypted_zip(path, password):
+    """AES-256 password-protected zip of one backup file (opens in 7-Zip, WinZip, macOS Archive Utility 3rd-party tools)."""
+    buf = _io.BytesIO()
+    with pyzipper.AESZipFile(buf, 'w', compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as zf:
+        zf.setpassword(password.encode('utf-8')); zf.setencryption(pyzipper.WZ_AES, nbits=256)
+        with open(path, 'rb') as src: zf.writestr(os.path.basename(path), src.read())
+    return buf.getvalue()
+
+
+def email_backup_file(path):
+    """E-mail one backup, encrypted. Returns (ok, message). The password is never logged or sent."""
+    st = INT.backup_email_status()
+    if not st['ready']: return False, 'Backup e-mail is not set up: ' + ', '.join(st['missing'])
+    data = _encrypted_zip(path, os.environ['BACKUP_ZIP_PASSWORD'].strip())
+    if len(data) > BACKUP_MAX_MAIL_BYTES:
+        msg = 'The backup is larger than the 20 MB e-mail limit, so it was not e-mailed. Download it from the Administrator menu instead.'
+        _save_backup_mail_state(last_error=msg, last_error_at=datetime.now().isoformat(timespec='seconds')); return False, msg
+    day = os.path.basename(path)[7:17]
+    try:
+        INT.send_email(st['to'], f'School database backup {day}',
+                       'The attached file is today\'s encrypted backup of the school database.\n\nIt is a password-protected zip (AES-256). Open it with 7-Zip or WinZip using the backup password set by the system administrator. '
+                       'Keep it private: it contains student and guardian records. Do not forward it.',
+                       (os.path.basename(path)[:-3] + '.zip', data, 'application/zip'))
+    except INT.IntegrationError as exc:
+        _save_backup_mail_state(last_error=str(exc), last_error_at=datetime.now().isoformat(timespec='seconds')); return False, str(exc)
+    _save_backup_mail_state(last_sent_file=os.path.basename(path), last_sent_at=datetime.now().isoformat(timespec='seconds'), last_error='')
+    return True, 'Encrypted backup e-mailed.'
+
+
+def email_pending_backup():
+    """Send the newest daily backup if it has not been e-mailed yet. Safe to call often."""
+    if not os.environ.get('BACKUP_EMAIL_TO', '').strip() or not _mail_lock.acquire(blocking=False): return
+    try:
+        files = sorted(f for f in os.listdir(backup_dir()) if re.fullmatch(r'school_\d{4}-\d{2}-\d{2}\.db', f))
+        if files and backup_mail_state().get('last_sent_file') != files[-1]:
+            ok, msg = email_backup_file(os.path.join(backup_dir(), files[-1]))
+            if not ok: app.logger.error('Backup e-mail not sent: %s', msg)
+    except Exception:
+        app.logger.exception('Backup e-mail failed')
+    finally: _mail_lock.release()
+
+
+@app.before_request
+def _daily_backup():
+    if time.time() - _last_backup_check > 3600 and request.endpoint not in ('static', 'health_check'):
+        try:
+            auto_backup()
+            threading.Thread(target=email_pending_backup, daemon=True).start()
+        except Exception: app.logger.exception('Backup check failed')
+
+
+def startup_checks():
+    """Quick structural check of the database when the program starts. Problems are logged loudly."""
+    try:
+        conn = sqlite3.connect(DB_PATH, timeout=30)
+        try:
+            result = conn.execute('PRAGMA quick_check').fetchone()[0]
+        finally: conn.close()
+        if result != 'ok': app.logger.error('DATABASE CHECK FAILED: %s. Restore the latest file in the backups folder.', result)
+    except sqlite3.Error:
+        app.logger.exception('Database check could not run')
+
 
 @app.get('/healthz')
 def health_check():
@@ -1343,7 +2569,21 @@ def health_check():
 def forbidden(_): return render_template('error.html', code=403, message='Your account does not have permission to view this page.'),403
 @app.errorhandler(404)
 def missing(_): return render_template('error.html', code=404, message='The requested record or page was not found.'),404
+@app.errorhandler(400)
+def bad_request(e): return render_template('error.html', code=400, message=getattr(e, 'description', None) or 'The request could not be understood. Go back and try again.'),400
+@app.errorhandler(405)
+def wrong_method(_): return render_template('error.html', code=405, message='That action is not allowed on this page.'),405
+@app.errorhandler(413)
+def too_large(_): return render_template('error.html', code=413, message='The file is too large. Documents may be up to 8 MB and photographs up to 5 MB.'),413
+@app.errorhandler(Exception)
+def unexpected(e):
+    if isinstance(e, HTTPException): return e
+    app.logger.exception('Unhandled error on %s %s', request.method, request.path)
+    try: db().rollback()
+    except Exception: pass
+    return render_template('error.html', code=500, message='Something went wrong on our side. Nothing was lost; please try again, and tell the administrator if it keeps happening.'),500
 
 init_db()
+startup_checks()
 if __name__ == '__main__':
-    app.run(debug=os.environ.get('FLASK_DEBUG') == '1', host='0.0.0.0', port=int(os.environ.get('PORT','5000')))
+    app.run(debug=os.environ.get('FLASK_DEBUG') == '1', host=os.environ.get('HOST', '127.0.0.1'), port=int(os.environ.get('PORT','5000')))

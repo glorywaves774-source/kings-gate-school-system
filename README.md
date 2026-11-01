@@ -18,7 +18,7 @@ This repository contains a Flask application backed by SQLite. It uses a shared 
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 $env:SECRET_KEY = (python -c "import secrets; print(secrets.token_hex(32))")
 python app.py
 ```
@@ -31,7 +31,7 @@ macOS/Linux:
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 python app.py
 ```
@@ -75,7 +75,18 @@ The account must change its password on first login. Change it immediately and n
 
 ## Verification status
 
-Static Python compilation was run while preparing this package. The Flask application and automated tests have not been executed in this environment because Flask was not installed and package downloads were unavailable. Therefore, runtime behavior, all workflows, and security are not yet verified. Run `pytest -q` after installing dependencies and resolve every failure.
+This version was run for the first time: `pytest -q` passes (26 tests) and every page was loaded as Administrator without error. Role-by-role browser testing, deployment, backup restoration and security review remain outstanding; see `TEST_REPORT.md`.
+
+Admission, receipt and invoice numbers start with the school code (default `KGI`). Change it with the `SCHOOL_CODE` environment setting before the first student is registered.
+
+## Version 4: SMS, email and mobile money
+See INTEGRATIONS_SETUP.md. Off by default; nothing is sent until the settings are added.
+
+## Version 3 settings
+
+Optional environment settings (defaults in brackets; confirm against school policy before relying on them): `LEAVE_ANNUAL_DAYS` (15), `SSNIT_EMPLOYEE_RATE` (5.5), `SSNIT_EMPLOYER_RATE` (13), `LIBRARY_FINE_PER_DAY` (0.50).
+
+Run the tests with `pytest -q` (36 tests).
 
 ## Important outstanding requirements
 
@@ -84,17 +95,17 @@ The master prompt lists 29 areas. This build covers an operational foundation an
 - Portal runtime acceptance tests and additional self-service features, including announcements, messaging and assignments.
 - Fine-grained permission configuration, and a complete role-by-role security test suite.
 - Student/staff photo uploads, document encryption at rest, malware scanning, retention controls and full document permission review. Basic private document uploads are now implemented.
-- Admission letters, formal approval history and broader duplicate applicant matching. Accepted applicant conversion is implemented.
-- Fee structures by class/term/year, arrears policies, scholarships, refunds, reconciliation, cashbook, budgets and financial statements. Invoice/payment matching currently relies on exact invoice number selection.
-- Full academic year/term configuration, school-approved configurable grading rules, official report cards, transcripts, examination timetable and academic-year comparisons. Current report-card grades use default bands only.
-- Parent absence alerts, notifications and more detailed term-level attendance reports. A basic attendance percentage summary is now available.
-- Printable timetable views and full runtime validation of class, room and teacher conflict detection.
-- Real library inventory counts, loan state transitions, overdue notices and fine handling.
+- Broader duplicate applicant matching and an admissions document checklist. Offer letters and approval history are implemented.
+- Budgets, reconciliation and financial statements. Fee structures, scholarships, refunds, arrears and a cashbook are implemented.
+- Official report-card layout, examination timetable and academic-year comparisons. Terms, a configurable grading scale, class positions and transcripts are implemented; confirm the school-approved grading scale.
+- Automatic parent notifications. An on-screen absence-alert list is implemented.
+- Full runtime validation of room and teacher conflicts on real timetables. Printable timetables are implemented.
+- Library inventory counts and loan reminders. Open loans, overdue fines and overdue notices are implemented.
 - Physical stock verification, procurement integration and independent stock-ledger acceptance tests. Basic stock movement balances and low-stock alerts are now implemented.
-- Payroll, salary deductions and statutory payroll calculations.
+- Payroll tax tables. Payroll, SSNIT shares and payslips are implemented; income tax (PAYE) is entered by hand.
 - SMS, email, MTN MoMo, Telecel Cash, AT Money and USSD. These must remain disabled until real provider credentials and end-to-end tests are supplied.
 - Safeguarding case-management workflow, retention policy, encrypted sensitive-field storage, and independent privacy/security review.
-- Backup restoration workflow, scheduled encrypted off-site backups, production monitoring, and disaster-recovery testing.
+- Scheduled encrypted off-site backups, production monitoring and disaster-recovery testing. A restore screen is implemented.
 - A hosted deployment, domain, TLS certificate, and school acceptance testing.
 - Parent/student accounts are supported with school-managed student linking. Verify the new multi-child portal isolation tests before real use.
 
@@ -122,3 +133,7 @@ pytest -q
 
 ### Passport photo support
 Student and staff profile forms accept JPEG, PNG and WebP images up to 5 MB. Pillow validates and normalizes images to JPEG, applies EXIF orientation, and limits output dimensions. Files are stored under the configured private upload directory and served only through an authenticated, role-checked route. Ensure `SCHOOL_UPLOAD_DIR` points to persistent private storage in production.
+
+## Install as an app
+
+When hosted online with HTTPS, the system can be installed from the browser as an app. See `INSTALL_AS_APP.md`.
