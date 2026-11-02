@@ -248,14 +248,37 @@ def inject_globals():
 
 TEACHER_ROLES={'Class Teacher','Subject Teacher','Teacher'}
 SUBJECT_TEACHER_CLASSES=['JHS 1','JHS 2','JHS 3']
+ST_PREFIX='ST:'
+SUBJECT_TEACHER_CHOICES=[('JHS 1','JHS 2'),('JHS 2','JHS 3'),('JHS 1','JHS 3'),('JHS 1','JHS 2','JHS 3')]
+def st_value(names): return ST_PREFIX+','.join(names)
+def st_label(names): return names[0] if len(names)==1 else ', '.join(names[:-1])+' & '+names[-1]
+def parse_assigned(value):
+    """Split a stored assigned_class into (class names, is_subject_teacher_choice). 'ST:JHS 1,JHS 2' is a subject-teacher choice; anything else is a plain class name."""
+    value=(value or '').strip()
+    if value.startswith(ST_PREFIX): return [n.strip() for n in value[len(ST_PREFIX):].split(',') if n.strip()], True
+    return ([value] if value else []), False
+def assigned_label(value):
+    names,_=parse_assigned(value); return st_label(names) if names else ''
+def normalise_assigned(role,value):
+    """Validate the class chosen on the user form. Returns the value to store, or False when it is not allowed for the role."""
+    value=(value or '').strip()
+    if not value: return None
+    names,is_st=parse_assigned(value)
+    if is_st:
+        if role!='Subject Teacher' or not names or any(n not in SUBJECT_TEACHER_CLASSES for n in names) or len(set(names))!=len(names): return False
+        return st_value(sorted(names,key=SUBJECT_TEACHER_CLASSES.index))
+    if role=='Subject Teacher' and value in SUBJECT_TEACHER_CLASSES: return st_value([value])
+    return value
 def class_scope(user):
     """Class names a signed-in teacher may work in, or None when the user is not class-limited.
-    Class and general teachers: their assigned class. Subject teachers: JHS 1, JHS 2 and JHS 3 (plus any assigned class)."""
+    Class and general teachers: their assigned class. Subject teachers: the JHS classes chosen for them (one, two or all three);
+    accounts created before this choice existed, or with no class chosen, keep JHS 1, JHS 2 and JHS 3."""
     if not user or user['role'] not in TEACHER_ROLES: return None
-    names=[user['assigned_class']] if user['assigned_class'] else []
-    if user['role']=='Subject Teacher':
+    names,is_st=parse_assigned(user['assigned_class'])
+    if user['role']=='Subject Teacher' and not is_st:
         names+=[c for c in SUBJECT_TEACHER_CLASSES if c not in names]
     return names
+app.jinja_env.filters['assigned_label']=assigned_label
 def _in(names): return '('+','.join('?'*len(names))+')'
 
 def login_required(fn):
@@ -979,10 +1002,12 @@ def import_template():
 def users():
     conn=db()
     if request.method=='POST':
-        f=request.form; username=f.get('username','').strip(); password=f.get('password',''); name=f.get('full_name','').strip(); role=f.get('role',''); assigned=f.get('assigned_class') or None
+        f=request.form; username=f.get('username','').strip(); password=f.get('password',''); name=f.get('full_name','').strip(); role=f.get('role',''); assigned=normalise_assigned(role,f.get('assigned_class'))
         linked_student=f.get('student_id','').strip(); linked_children=[x for x in request.form.getlist('child_ids') if x.isdigit()]
         if not username or not password or len(password)<12 or not name or role not in ASSIGNABLE_ROLES:
             flash('Provide a name, username, supported role, and password of at least 12 characters.','error')
+        elif assigned is False:
+            flash('That class choice is only for Subject Teachers, and must use JHS 1, JHS 2 and JHS 3.','error')
         elif role in {'Parent/Guardian','Student'} and not linked_student.isdigit():
             flash('Parent and student accounts must be linked to one student record.','error')
         elif role not in {'Parent/Guardian','Student'} and linked_student:
@@ -1005,7 +1030,7 @@ def users():
     all_students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
     user_rows=conn.execute('SELECT u.*,s.admission_no linked_admission_no,s.first_name linked_first_name,s.last_name linked_last_name FROM users u LEFT JOIN students s ON s.id=u.student_id ORDER BY u.id DESC').fetchall()
     parent_child_map={row['id']:[x['student_id'] for x in conn.execute('SELECT student_id FROM parent_children WHERE user_id=?',(row['id'],)).fetchall()] for row in user_rows if row['role']=='Parent/Guardian'}
-    return render_template('users.html', users=user_rows, roles=ASSIGNABLE_ROLES, classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), students=all_students,parent_child_map=parent_child_map)
+    return render_template('users.html', users=user_rows, roles=ASSIGNABLE_ROLES, classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), students=all_students,parent_child_map=parent_child_map,st_choices=[(st_value(c),st_label(list(c))) for c in SUBJECT_TEACHER_CHOICES])
 
 @app.route('/users/<int:user_id>/children',methods=['POST'])
 @roles_required('Administrator')
@@ -1023,6 +1048,75 @@ def user_children(user_id):
     conn.executemany('INSERT INTO parent_children(user_id,student_id) VALUES(?,?)',[(user_id,x) for x in sorted(set(valid))])
     conn.execute('UPDATE users SET student_id=? WHERE id=?',(valid[0],user_id)); conn.commit(); audit('update','parent_children',user_id,f'Linked {len(set(valid))} student records')
     flash('Parent child links updated.','success'); return redirect(url_for('users'))
+
+def _active_admin_count(conn, excluding=None):
+    q="SELECT COUNT(*) FROM users WHERE role='Administrator' AND active=1"; a=[]
+    if excluding is not None: q+=' AND id<>?'; a.append(excluding)
+    return conn.execute(q,a).fetchone()[0]
+
+def _release_user_refs(conn, uid):
+    """Detach a user from records that point at them so the account can be deleted. Returns the tables that still need the user (blockers)."""
+    blockers=[]
+    tables=[r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
+    for t in tables:
+        notnull={r[1]:r[3] for r in conn.execute(f'PRAGMA table_info("{t}")').fetchall()}
+        for fk in conn.execute(f'PRAGMA foreign_key_list("{t}")').fetchall():
+            if fk[2]!='users' or str(fk[6]).upper()=='CASCADE': continue
+            col=fk[3]
+            if t=='import_batches': conn.execute('DELETE FROM import_batches WHERE user_id=?',(uid,))
+            elif notnull.get(col): 
+                if conn.execute(f'SELECT 1 FROM "{t}" WHERE "{col}"=? LIMIT 1',(uid,)).fetchone(): blockers.append(t)
+            else: conn.execute(f'UPDATE "{t}" SET "{col}"=NULL WHERE "{col}"=?',(uid,))
+    return blockers
+
+@app.route('/users/<int:user_id>/edit', methods=['GET','POST'])
+@roles_required('Administrator')
+def user_edit(user_id):
+    conn=db(); u=conn.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
+    if not u: abort(404)
+    me=current_user()['id']==user_id
+    if request.method=='POST':
+        f=request.form; username=f.get('username','').strip(); name=f.get('full_name','').strip(); role=f.get('role','') if not me else u['role']
+        assigned=normalise_assigned(role,f.get('assigned_class')); linked=f.get('student_id','').strip(); password=f.get('password','') if not me else ''
+        portal=role in {'Parent/Guardian','Student'}; err=None
+        if not username or not name or role not in ASSIGNABLE_ROLES: err='Provide a name, a username and a supported role.'
+        elif assigned is False: err='That class choice is only for Subject Teachers, and must use JHS 1, JHS 2 and JHS 3.'
+        elif password and len(password)<12: err='A new temporary password must be at least 12 characters.'
+        elif portal and not linked.isdigit(): err='Parent and student accounts must be linked to one student record.'
+        elif not portal and linked: err='Only parent and student accounts are linked to a student record.'
+        elif linked and not conn.execute('SELECT 1 FROM students WHERE id=?',(int(linked),)).fetchone(): err='Choose an existing student record.'
+        elif u['role']=='Administrator' and role!='Administrator' and u['active'] and _active_admin_count(conn,user_id)==0: err='This is the only active Administrator, so the role cannot be changed.'
+        if err: flash(err,'error'); return redirect(url_for('user_edit',user_id=user_id))
+        try:
+            conn.execute('UPDATE users SET username=?,full_name=?,role=?,assigned_class=?,student_id=? WHERE id=?',(username,name,role,None if portal else assigned,int(linked) if portal else None,user_id))
+            if role=='Parent/Guardian': conn.execute('INSERT OR IGNORE INTO parent_children(user_id,student_id) VALUES(?,?)',(user_id,int(linked)))
+            else: conn.execute('DELETE FROM parent_children WHERE user_id=?',(user_id,))
+            changes=[x for x,(a,b) in {'name':(u['full_name'],name),'username':(u['username'],username),'role':(u['role'],role),'class':(u['assigned_class'] or '',assigned or '')}.items() if a!=b]
+            if password:
+                conn.execute('UPDATE users SET password_hash=?,must_change_password=1 WHERE id=?',(generate_password_hash(password),user_id)); changes.append('password reset')
+            conn.commit(); audit('update','user',user_id,u['username']+': '+(', '.join(changes) or 'no changes')); flash('User account updated.'+(' The user must change the temporary password at next sign-in.' if password else ''),'success')
+        except sqlite3.IntegrityError:
+            conn.rollback(); flash('Username already exists.','error'); return redirect(url_for('user_edit',user_id=user_id))
+        return redirect(url_for('users'))
+    classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall()
+    students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
+    st=[(st_value(c),st_label(list(c))) for c in SUBJECT_TEACHER_CHOICES]
+    return render_template('user_edit.html',u=u,me=me,roles=ASSIGNABLE_ROLES,classes=classes,students=students,st_choices=st)
+
+@app.route('/users/<int:user_id>/delete', methods=['POST'])
+@roles_required('Administrator')
+def user_delete(user_id):
+    conn=db(); u=conn.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
+    if not u: abort(404)
+    if user_id==current_user()['id']: flash('You cannot delete your own account.','error')
+    elif not request.form.get('confirm'): flash('Tick the box to confirm the deletion.','error'); return redirect(url_for('user_edit',user_id=user_id))
+    elif u['role']=='Administrator' and u['active'] and _active_admin_count(conn,user_id)==0: flash('This is the only active Administrator and cannot be deleted.','error')
+    else:
+        blockers=_release_user_refs(conn,user_id)
+        if blockers:
+            conn.rollback(); flash('This account has records that must keep its name ('+', '.join(sorted(set(blockers)))+'). Suspend the account instead of deleting it.','error'); return redirect(url_for('user_edit',user_id=user_id))
+        conn.execute('DELETE FROM users WHERE id=?',(user_id,)); conn.commit(); audit('delete','user',user_id,u['username']+' ('+u['role']+')'); flash('User account deleted.','success')
+    return redirect(url_for('users'))
 
 @app.route('/users/<int:user_id>/toggle', methods=['POST'])
 @roles_required('Administrator')
@@ -2421,7 +2515,7 @@ def security_headers(response):
     response.headers.setdefault('X-Content-Type-Options','nosniff')
     response.headers.setdefault('X-Frame-Options','DENY')
     response.headers.setdefault('Referrer-Policy','strict-origin-when-cross-origin')
-    response.headers.setdefault('Permissions-Policy','camera=(), microphone=(), geolocation=()')
+    response.headers.setdefault('Permissions-Policy','camera=(self), microphone=(), geolocation=()')
     response.headers.setdefault('Content-Security-Policy', CSP)
     response.headers.setdefault('Cross-Origin-Opener-Policy','same-origin')
     response.headers.setdefault('Cross-Origin-Resource-Policy','same-origin')

@@ -25,3 +25,12 @@ Use the correct date format in the form. Do not share accounts. Report suspected
 
 ## Known limits
 Some registers are foundations rather than complete workflows. Read FEATURE_STATUS.md before relying on a module for official school decisions. SMS, email, mobile-money and USSD services are not configured.
+
+## Taking a photo with the camera
+On a student or staff form, press **Take photo with camera**, allow the browser to use the camera, then **Capture**. Use **Retake** to try again, then save the form. This needs the online (https) address; on plain http the button explains this and you can upload a file instead.
+
+## Assigning subject teachers to JHS classes
+When creating a Subject Teacher, pick the classes in **Assigned class(es)**: one class, two classes (JHS 1 & 2, JHS 2 & 3 or JHS 1 & 3) or all three. The default for a Subject Teacher is all three. The teacher can then see and work with only those classes.
+
+## Editing and deleting users
+Open **User access** and press **Edit** beside a person. Change their details and press **Save changes**; enter a new temporary password to reset their password. To remove an account, scroll to **Delete this account**, tick the confirmation and press **Delete user**. If deletion is refused because the person owns records, use **Suspend** instead. You cannot delete or change the role of your own account.

@@ -1,3 +1,23 @@
+# Version 14.5 - administrators can edit and delete users
+
+- **User access** now has an **Edit** link on every account. The Administrator can change the full name, username, role, assigned class(es) and linked student, and can set a new temporary password (the person must change it at next sign-in).
+- The Administrator can **delete** an account from its edit page, after ticking a confirmation box. Records the person created stay, without their name, and the audit log keeps who was deleted.
+- Safeguards: you cannot delete your own account or change your own role; the only active Administrator cannot be demoted or deleted; a username must stay unique; if an account owns records that must keep it (for example uploaded documents), deletion is refused and you are told to suspend it instead.
+- Only Administrators can edit or delete users. Every edit and deletion is written to the audit log.
+
+# Version 14.4 - subject teachers in one, two or three JHS classes
+
+- On **User access**, the class list now also offers, for Subject Teachers: JHS 1 & JHS 2, JHS 2 & JHS 3, JHS 1 & JHS 3, and JHS 1, JHS 2 & JHS 3. A Subject Teacher sees and edits only the classes chosen.
+- A Subject Teacher with no class chosen, and every account created before this version, keeps access to all three JHS classes. Choosing the class list entry for a new Subject Teacher defaults to all three.
+- The choice is only accepted for the Subject Teacher role. Class Teachers and other roles work as before.
+- The users list shows the classes, for example "JHS 1 & JHS 2".
+
+# Version 14.3 - take passport photos with the camera
+
+- Student and staff photo forms now have a **Take photo with camera** button. Capture, retake or cancel; the picture is attached like a normal upload and is checked and stored the same way (JPEG/PNG/WebP, 5 MB limit, private storage).
+- The camera works only on a secure connection (https, or localhost on the same computer) and only for this site; the microphone and location stay blocked. If the camera is missing or permission is refused, a message appears and file upload still works.
+- Nothing else changed.
+
 # Version 14.2 - install as an app
 
 - The system can now be installed on phones, tablets and computers from the online address (home-screen icon, own window). See `INSTALL_AS_APP.md`.
