@@ -184,3 +184,5 @@ th,td{padding-left:12px;padding-right:12px}
 
 .btn.danger{background:#b3261e;border-color:#b3261e;color:#fff}
 .form-panel + .form-panel{margin-top:1rem}
+.cam-panel.cam-rear video{transform:none}
+.cam-bar .cam-switch{white-space:nowrap}

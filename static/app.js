@@ -54,28 +54,77 @@ document.addEventListener('change', function (e) {
     var bar = document.createElement('div'); bar.className = 'cam-bar';
     function mk(t, c) { var b = document.createElement('button'); b.type = 'button'; b.className = c; b.textContent = t; return b; }
     var snap = mk('Capture', 'btn cam-snap'), retake = mk('Retake', 'btn ghost cam-retake'), close = mk('Cancel', 'btn ghost cam-close');
-    retake.hidden = true;
-    bar.appendChild(snap); bar.appendChild(retake); bar.appendChild(close);
+    var flip = mk('\u21c4 Switch camera', 'btn ghost cam-switch');
+    flip.setAttribute('aria-label', 'Switch camera (front, back or another webcam)');
+    retake.hidden = true; flip.hidden = true;
+    bar.appendChild(snap); bar.appendChild(flip); bar.appendChild(retake); bar.appendChild(close);
     panel.appendChild(video); panel.appendChild(canvas); panel.appendChild(bar);
     box.appendChild(openBtn); box.appendChild(msg); box.appendChild(panel);
     input.parentNode.insertBefore(box, input.nextSibling);
 
     var stream = null;
+    // Switchable camera: every camera the browser reports (front/back on phones, each webcam on a computer).
+    // The last one chosen is remembered on this device. Without device ids, front/back is toggled instead.
+    var KEY = 'school-camera-device', KEY_F = 'school-camera-facing';
+    function stored(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+    function store(k, v) { try { if (v) localStorage.setItem(k, v); } catch (e) {} }
+    // Front or back is also remembered: it still works where a browser changes camera ids between visits.
+    var cams = [], camIndex = -1, facing = stored(KEY_F) === 'environment' ? 'environment' : 'user';
+    var touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    function canSwitch() { return cams.length > 1 || (cams.length === 0 && touch); }
+    function remembered() { return stored(KEY); }
+    function remember(id) { store(KEY, id); }
+    function constraints() {
+      var v = { width: { ideal: 1280 }, height: { ideal: 960 } };
+      var id = camIndex >= 0 && cams[camIndex] ? cams[camIndex].deviceId : remembered();
+      if (id) v.deviceId = { exact: id }; else v.facingMode = facing;
+      return { video: v, audio: false };
+    }
+    function describe(track) {
+      var set = track && track.getSettings ? track.getSettings() : {};
+      var label = (track && track.label) || '';
+      var rear = set.facingMode === 'environment' || /back|rear|environment/i.test(label);
+      panel.classList.toggle('cam-rear', rear);        // the back camera is not mirrored
+      if (set.facingMode === 'user' || set.facingMode === 'environment') { facing = set.facingMode; store(KEY_F, facing); }
+      else if (rear) { facing = 'environment'; store(KEY_F, facing); }
+      return { id: set.deviceId || '', rear: rear, label: label };
+    }
+    function listCameras(track) {
+      var now = describe(track);
+      if (!navigator.mediaDevices.enumerateDevices) { cams = []; flip.hidden = !canSwitch(); return; }
+      navigator.mediaDevices.enumerateDevices().then(function (list) {
+        cams = list.filter(function (d) { return d.kind === 'videoinput' && d.deviceId; });
+        camIndex = -1;
+        for (var i = 0; i < cams.length; i++) { if (cams[i].deviceId === now.id) { camIndex = i; break; } }
+        if (now.id) remember(now.id);
+        flip.hidden = !canSwitch();
+      }).catch(function () { cams = []; flip.hidden = !canSwitch(); });
+    }
     function stop() { if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; } video.srcObject = null; }
     function say(t) { msg.textContent = t || ''; }
-    function show(live) { video.hidden = !live; canvas.hidden = live; snap.hidden = !live; retake.hidden = live; }
+    function show(live) { video.hidden = !live; canvas.hidden = live; snap.hidden = !live; retake.hidden = live; flip.hidden = !live || !canSwitch(); }
 
+    var attempt = 0;
     function start() {
+      var mine = ++attempt;
       say('');
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         say(window.isSecureContext ? 'This browser cannot use the camera. Please upload a photo file instead.' : 'The camera only works on a secure (https) connection. Please upload a photo file instead.');
         return;
       }
-      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false }).then(function (s) {
+      navigator.mediaDevices.getUserMedia(constraints()).then(function (s) {
+        if (mine !== attempt) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
         stream = s; video.srcObject = s; panel.hidden = false; openBtn.hidden = true; show(true);
+        listCameras(s.getVideoTracks()[0]);
         var p = video.play(); if (p && p.catch) p.catch(function () {});
       }).catch(function (e) {
+        if (mine !== attempt) return;
         var n = e && e.name;
+        if (n === 'NotReadableError' || n === 'TrackStartError') { say('That camera is busy in another app. Close the other app, or switch to another camera.'); return; }
+        if (n === 'OverconstrainedError' || n === 'NotFoundError') {
+          // A remembered or chosen camera is no longer there: forget it and fall back to the default camera once.
+          if (camIndex >= 0 || remembered()) { camIndex = -1; try { localStorage.removeItem(KEY); } catch (err) {} start(); return; }
+        }
         say(n === 'NotAllowedError' || n === 'SecurityError' ? 'Camera permission was blocked. Allow the camera for this site in your browser settings, or upload a photo file.'
           : n === 'NotFoundError' || n === 'OverconstrainedError' ? 'No camera was found on this device. Please upload a photo file instead.'
           : 'The camera could not be started. Please upload a photo file instead.');
@@ -99,6 +148,12 @@ document.addEventListener('change', function (e) {
       }, 'image/jpeg', 0.92);
     });
     retake.addEventListener('click', function () { input.value = ''; start(); });
+    flip.addEventListener('click', function () {
+      if (cams.length > 1) { camIndex = (camIndex + 1) % cams.length; remember(cams[camIndex].deviceId); }
+      else { facing = facing === 'user' ? 'environment' : 'user'; store(KEY_F, facing); camIndex = -1; try { localStorage.removeItem(KEY); } catch (e) {} }
+      stop(); start();
+      say(cams.length > 1 ? 'Switched to camera ' + (camIndex + 1) + ' of ' + cams.length + (cams[camIndex].label ? ': ' + cams[camIndex].label : '') + '.' : 'Switched camera.');
+    });
     close.addEventListener('click', function () { closePanel(); say(input.files && input.files.length ? 'Photo attached.' : ''); });
     openBtn.addEventListener('click', start);
     window.addEventListener('pagehide', stop);
