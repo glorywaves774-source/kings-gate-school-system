@@ -348,6 +348,10 @@ def login():
         locked_until = now + 900 if attempts >= 5 else 0
         conn.execute('INSERT INTO login_attempts(username,attempts,locked_until) VALUES(?,?,?) ON CONFLICT(username) DO UPDATE SET attempts=excluded.attempts, locked_until=excluded.locked_until', (username, attempts, locked_until)); conn.commit()
         flash('Invalid username or password.', 'error')
+        if '@' in username:
+            # Accounts sign in with a username. Shown for any input containing '@', whether or not such an
+            # account exists, so it reveals nothing about which usernames are registered.
+            flash('Sign in with your username, not your email address. Your system administrator can tell you your username.', 'warning')
     return render_template('login.html')
 
 @app.route('/logout', methods=['POST'])
