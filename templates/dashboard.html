@@ -38,8 +38,13 @@
 </div>
 
 <div class="dashboard-grid even">
-  <div class="panel"><div class="panel-head"><div><h3>Student status</h3><p class="muted">All registered students</p></div></div><div class="status-list">
-    {% for label, count, dot in [('Active', active, 'active-dot'), ('Transferred', transferred, 'transfer-dot'), ('Withdrawn', withdrawn, 'withdrawn-dot'), ('Graduated', graduated, 'grad-dot')] %}<div><span class="status-dot {{ dot }}"></span><a href="{{ url_for('students', status=label) }}">{{ label }}</a><b>{{ count }} <small>({{ '%.0f'|format(count / total * 100) if total else 0 }}%)</small></b></div>{% endfor %}</div></div>
+  <div class="panel"><div class="panel-head"><div><h3>Student status</h3><p class="muted">All registered students</p></div></div>
+    {% set seg = [('Active', active, '#24a878'), ('Transferred', transferred, '#4f8dd8'), ('Withdrawn', withdrawn, '#dc6b76'), ('Graduated', graduated, '#f0bd36')] %}
+    {% set pie = namespace(stops=[], at=0) %}{% set pie_total = active + transferred + withdrawn + graduated %}
+    {% if pie_total %}{% for label, count, colour in seg %}{% if count %}{% set end = pie.at + count / pie_total * 100 %}{% set pie.stops = pie.stops + [colour ~ ' ' ~ '%.3f'|format(pie.at) ~ '% ' ~ '%.3f'|format(end) ~ '%'] %}{% set pie.at = end %}{% endif %}{% endfor %}{% endif %}
+    <div class="donut-wrap status-chart"><div class="status-pie-wrap"><div class="status-pie{% if not pie_total %} empty-pie{% endif %}" role="img" aria-label="Student status: {% for label, count, colour in seg %}{{ label }} {{ count }}{{ ', ' if not loop.last }}{% endfor %}"{% if pie_total %} style="background:conic-gradient({{ pie.stops|join(', ') }})"{% endif %}></div>{% if not pie_total %}<p class="muted small">No students registered yet.</p>{% endif %}</div>
+    <div class="status-list">
+    {% for label, count, dot in [('Active', active, 'active-dot'), ('Transferred', transferred, 'transfer-dot'), ('Withdrawn', withdrawn, 'withdrawn-dot'), ('Graduated', graduated, 'grad-dot')] %}<div><span class="status-dot {{ dot }}"></span><a href="{{ url_for('students', status=label) }}">{{ label }}</a><b>{{ count }} <small>({{ '%.0f'|format(count / total * 100) if total else 0 }}%)</small></b></div>{% endfor %}</div></div></div>
 
   <div class="panel"><div class="panel-head"><div><h3>Admission trends</h3><p class="muted">New student records by admission month, last 12 months</p></div></div>
     {% set tmax = namespace(v=0) %}{% for m in month_rows %}{% if m.n > tmax.v %}{% set tmax.v = m.n %}{% endif %}{% endfor %}
