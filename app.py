@@ -740,7 +740,29 @@ def fee_new(student_id):
 def receipt(fee_id):
     row=db().execute('SELECT f.*,s.admission_no,s.first_name,s.last_name,c.name class_name FROM fees f JOIN students s ON s.id=f.student_id LEFT JOIN classes c ON c.id=s.class_id WHERE f.id=?',(fee_id,)).fetchone()
     if not row: abort(404)
-    return render_template('receipt.html', fee=row)
+    from_momo=db().execute('SELECT 1 FROM momo_payments WHERE fee_id=?',(fee_id,)).fetchone() is not None
+    return render_template('receipt.html', fee=row, can_delete=is_super_admin(current_user()), from_momo=from_momo)
+
+@app.route('/receipts/<int:fee_id>/delete', methods=['POST'])
+@roles_required('Administrator')
+def receipt_delete(fee_id):
+    """Super Admin only: remove a payment entered with the wrong figures. Totals, invoice balances and arrears recalculate from the remaining receipts."""
+    if not is_super_admin(current_user()): abort(403)
+    conn=db(); f=conn.execute('SELECT f.*,s.admission_no,s.first_name,s.last_name FROM fees f JOIN students s ON s.id=f.student_id WHERE f.id=?',(fee_id,)).fetchone()
+    if not f: abort(404)
+    reason=request.form.get('reason','').strip()
+    if conn.execute('SELECT 1 FROM momo_payments WHERE fee_id=?',(fee_id,)).fetchone():
+        flash('This receipt came from a confirmed mobile money payment, so it cannot be deleted.','error')
+    elif not request.form.get('confirm'):
+        flash('Tick the box to confirm the deletion.','error')
+    elif len(reason)<5:
+        flash('Give a short reason for deleting this payment (at least 5 characters).','error')
+    else:
+        conn.execute('DELETE FROM fees WHERE id=?',(fee_id,)); conn.commit()
+        audit('delete','fee',fee_id,f"Receipt {f['receipt_no']} · {f['first_name']} {f['last_name']} ({f['admission_no']}) · GHS {float(f['amount']):.2f} · {f['payment_date']} · {f['payment_method']} · {f['purpose']} · received by {f['received_by']} · Reason: {reason}")
+        flash(f"Payment {f['receipt_no']} of GH₵ {float(f['amount']):.2f} deleted. Totals and balances have been updated.",'success')
+        return redirect(url_for('student_detail',student_id=f['student_id']))
+    return redirect(url_for('receipt',fee_id=fee_id))
 
 @app.route('/reports')
 @roles_required('Administrator','Proprietor','Headteacher','Admissions Officer')
