@@ -9,7 +9,9 @@ from test_v3 import A, PW, setup_module, teardown_module, add_user, Agent  # noq
 def test_each_class_bar_has_a_colour():
     add_user('cb_admin', 'Administrator')
     page = Agent('cb_admin').get('/dashboard').get_data(as_text=True)
-    assert 'bar-fill bar-c0' in page and 'bar-fill bar-c1' in page and 'bar-fill bar-c5' in page
+    assert 'background:#0F52BA' in page and 'Basic 6 · Sapphire' in page and 'background:#F0EAD6' in page   # gemstone colours by class
+    assert 'bar-fill bar-c0' in page                                                                       # classes without a gemstone keep a palette colour
+    assert A.CLASS_GEMS['jhs 2'] == ('Ruby', '#E0115F') and A.CLASS_GEMS['primary 4'] == ('Amethyst', '#9966CC')
 
 
 def test_deleted_default_class_stays_deleted():
