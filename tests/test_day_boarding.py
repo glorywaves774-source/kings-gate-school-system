@@ -53,3 +53,9 @@ def test_import_reads_day_or_boarding():
     with A.app.app_context():
         got = {r['last_name']: r['residence'] for r in A.db().execute("SELECT last_name,residence FROM students WHERE first_name='Imp'")}
     assert got == {'Day': 'Day', 'Board': 'Boarding'}
+
+
+def test_top_tiles_show_day_and_boarder_counts():
+    add_user('db_tiles', 'Administrator')
+    dash = Agent('db_tiles').get('/dashboard').get_data(as_text=True)
+    assert dash.count('class="tile-split"') == 5 and '⌂ Boarders <b>' in dash and '☀ Day <b>' in dash

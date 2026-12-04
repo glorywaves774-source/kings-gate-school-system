@@ -477,6 +477,16 @@ def dashboard():
     for r in conn.execute("SELECT COALESCE(NULLIF(s.residence,''),'none') r, COUNT(*) n " + base + " AND s.status='Active' GROUP BY r", scope_args):
         residence[r['r'] if r['r'] in residence else 'none'] += r['n']
 
+    # Day / boarder counts shown inside each of the top tiles.
+    def _split(extra_sql='', extra_args=()):
+        out = {'Day': 0, 'Boarding': 0}
+        for r in conn.execute("SELECT s.residence r, COUNT(*) n " + base + extra_sql + " AND s.residence IN ('Day','Boarding') GROUP BY s.residence", scope_args + list(extra_args)):
+            out[r['r']] = r['n']
+        return out
+    tile_split = {'registered': _split(), 'active': _split(" AND s.status='Active'"),
+                  'boys': _split(" AND s.status='Active' AND s.gender='Male'"), 'girls': _split(" AND s.status='Active' AND s.gender='Female'"),
+                  'admissions': _split(" AND s.admission_date>=? AND s.admission_date<=?", (today.replace(day=1).isoformat(), today.isoformat()))}
+
     # Active enrolment per class. Anything not in a listed class is shown as Unassigned so the chart always adds up to Active.
     class_rows = [dict(r) for r in conn.execute(
         "SELECT c.id, c.name, COUNT(s.id) n FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status='Active' "
@@ -513,7 +523,7 @@ def dashboard():
     fees_month, arrears = _fee_tile_figures() if show_fees else (None, None)
     recent = conn.execute('SELECT s.*, c.name class_name ' + base + ' ORDER BY s.created_at DESC, s.id DESC LIMIT 8', scope_args).fetchall()
     return render_template('dashboard.html', total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
-                           genders=genders, residence=residence, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
+                           genders=genders, residence=residence, tile_split=tile_split, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
                            class_count=len([r for r in class_rows if r['id']]), unassigned=unassigned,
                            attendance_today=attendance_today, present_today=present_today, fees_month=fees_month, show_fees=show_fees, arrears=arrears)
 

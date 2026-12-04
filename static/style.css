@@ -302,3 +302,12 @@ th,td{padding-left:12px;padding-right:12px}
 .residence-note{margin:-8px 0 18px}
 @media(max-width:760px){.stat-grid.residence-grid{grid-template-columns:1fr}}
 .class-filter-note{margin:0 0 12px;padding:8px 12px;border-radius:9px;background:#f3e9fa;color:#50106e;font-size:14px}
+/* Day / boarder chips inside the top dashboard tiles */
+.tile-split{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.split-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:20px;font-size:12px;font-weight:600;line-height:1.4;color:#fff}
+.split-chip b{font-weight:800}
+.split-chip.day{background:#2c357d;box-shadow:inset 0 0 0 1px #ffffff40}
+.split-chip.board{background:#27404d;box-shadow:inset 0 0 0 1px #ffffff40}
+.tile-split{gap:4px;flex-wrap:nowrap}
+.split-chip{padding:2px 7px;font-size:11.5px;white-space:nowrap;gap:3px}
+@media(max-width:1150px){.tile-split{flex-wrap:wrap}}
