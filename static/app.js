@@ -196,7 +196,9 @@ document.addEventListener('change', function (e) {
   var bar = null, hideTimer = null;
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
   function show(kind, text, failed) {
-    if (!bar) { bar = el('div', 'kg-sync'); bar.setAttribute('role', 'status'); bar.setAttribute('aria-live', 'polite'); document.body.appendChild(bar); }
+    if (!bar) { bar = el('div', 'kg-sync'); bar.setAttribute('role', 'status'); bar.setAttribute('aria-live', 'polite'); bar.title = 'Tap to close';
+      bar.addEventListener('click', function (e) { if (!e.target.closest('button')) { clearTimeout(hideTimer); bar.hidden = true; } });
+      document.body.appendChild(bar); }
     clearTimeout(hideTimer);
     bar.className = 'kg-sync kg-sync-' + kind; bar.textContent = '';
     bar.appendChild(el('span', 'kg-sync-text', text));
@@ -209,6 +211,14 @@ document.addEventListener('change', function (e) {
       row.appendChild(b); bar.appendChild(row);
     });
     bar.hidden = false;
+    if (kind === 'offline' && !(failed && failed.length)) hideTimer = setTimeout(function () { bar.hidden = true; }, 15000);
+  }
+  function offlineNotice(text, failed) {
+    // Shown once each time the device goes offline (and again when a change is saved), for 15 seconds.
+    var seen = false; try { seen = sessionStorage.getItem('kg-offline-shown') === '1'; } catch (x) {}
+    if (seen) return;
+    try { sessionStorage.setItem('kg-offline-shown', '1'); } catch (x) {}
+    show('offline', text, failed);
   }
   function hideSoon() { clearTimeout(hideTimer); hideTimer = setTimeout(function () { if (bar && navigator.onLine) bar.hidden = true; }, 6000); }
   function post(msg) { navigator.serviceWorker.ready.then(function (r) { if (r.active) r.active.postMessage(msg); }); }
@@ -218,7 +228,8 @@ document.addEventListener('change', function (e) {
     var m = e.data || {}; if (m.kg !== 'sync') return;
     var waiting = m.pending ? ' ' + plural(m.pending, 'change') + ' saved on this device will be sent automatically.' : '';
     var others = m.otherUser ? ' ' + plural(m.otherUser, 'change') + ' from another account will be sent when that person signs in.' : '';
-    if (!navigator.onLine || m.state === 'offline') show('offline', 'You are offline. Your pages are available from this device.' + (waiting || ' Changes you make are kept on this device and sent when the internet returns.') + others, m.failed);
+    if (m.state === 'queued') show('offline', 'Saved on this device. It will be sent automatically when the internet returns.' + (m.pending > 1 ? ' ' + plural(m.pending, 'change') + ' waiting.' : ''), m.failed);
+    else if (!navigator.onLine || m.state === 'offline') offlineNotice( 'You are offline. Your pages are available from this device.' + (waiting || ' Changes you make are kept on this device and sent when the internet returns.') + others, m.failed);
     else if (m.state === 'syncing') show('syncing', 'Back online: sending ' + plural(m.pending, 'saved change') + '…', m.failed);
     else if (m.state === 'signin') show('signin', 'Sign in to send ' + plural(m.pending, 'change') + ' saved on this device.' + others, m.failed);
     else if (m.state === 'done' && m.synced) { show('done', 'Synced: ' + plural(m.synced, 'change') + ' made offline ' + (m.synced === 1 ? 'is' : 'are') + ' now saved in the school system.' + waiting + others, m.failed); if (!m.failed || !m.failed.length) hideSoon(); }
@@ -226,8 +237,9 @@ document.addEventListener('change', function (e) {
     else if (m.pending || m.otherUser) show('waiting', (waiting || '') + others);
     else if (bar && navigator.onLine) bar.hidden = true;
   });
-  window.addEventListener('offline', function () { post({ kg: 'status' }); show('offline', 'You are offline. Your pages are available from this device. Changes you make are kept on this device and sent when the internet returns.'); });
-  window.addEventListener('online', function () { post({ kg: 'flush' }); });
+  window.addEventListener('offline', function () { try { sessionStorage.removeItem('kg-offline-shown'); } catch (x) {}
+    offlineNotice('You are offline. Your pages are available from this device. Changes you make are kept on this device and sent when the internet returns.'); });
+  window.addEventListener('online', function () { try { sessionStorage.removeItem('kg-offline-shown'); } catch (x) {} if (bar && bar.className.indexOf('kg-sync-offline') >= 0) bar.hidden = true; post({ kg: 'flush' }); });
   function start() {
     if (navigator.onLine) post({ kg: 'flush' }); else post({ kg: 'status' });
     var out = document.querySelector('form[action$="/logout"]');

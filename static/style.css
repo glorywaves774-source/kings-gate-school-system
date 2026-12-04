@@ -368,3 +368,4 @@ th,td{padding-left:12px;padding-right:12px}
 .kg-ready.ok{background:#15774a}
 @media(max-width:760px){.kg-ready{top:auto;right:12px;left:12px;text-align:center;bottom:calc(92px + env(safe-area-inset-bottom))}}
 @media print{.kg-ready{display:none!important}}
+.kg-sync{cursor:pointer}
