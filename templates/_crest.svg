@@ -1,0 +1,12 @@
+<svg class="{{ crest_class }}" viewBox="0 0 120 120" role="img" aria-label="Kings Gate International School crest">
+      <path d="M10 14 H110 V62 C110 92 86 108 60 116 C34 108 10 92 10 62 Z" fill="#fff" stroke="#111" stroke-width="2.4"/>
+      <path d="M15 19 H105 V62 C105 88 84 102 60 110 C36 102 15 88 15 62 Z" fill="none" stroke="#111" stroke-width="0.8"/>
+      <text x="60" y="27" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="6.2" font-weight="700">KINGS GATE INT. SCHOOL</text>
+      <circle cx="60" cy="62" r="27" fill="#111"/><circle cx="60" cy="62" r="17" fill="#fff"/>
+      <path d="M45 62 H75 M60 45 V79 M48 52 C55 56 65 56 72 52 M48 72 C55 68 65 68 72 72 M60 45 C52 52 52 72 60 79 M60 45 C68 52 68 72 60 79" fill="none" stroke="#111" stroke-width="1.1"/>
+      <defs><path id="{{ crest_id }}a" d="M37 62 A23 23 0 0 1 83 62"/><path id="{{ crest_id }}b" d="M38 64 A22 22 0 0 0 82 64"/></defs>
+      <text font-family="Arial,Helvetica,sans-serif" font-size="4.6" font-weight="700" fill="#fff"><textPath href="#{{ crest_id }}a" startOffset="50%" text-anchor="middle">EDUCATION IS THE KEY TO</textPath></text>
+      <text font-family="Arial,Helvetica,sans-serif" font-size="4.6" font-weight="700" fill="#fff"><textPath href="#{{ crest_id }}b" startOffset="50%" text-anchor="middle" dy="4">DEVELOPMENT</textPath></text>
+      <g fill="none" stroke="#111" stroke-width="1.6"><circle cx="24" cy="42" r="4"/><path d="M24 46 V80 M24 74 H29 M24 79 H28"/><circle cx="96" cy="42" r="4"/><path d="M96 46 V80 M96 74 H91 M96 79 H92"/></g>
+      <path d="M34 96 H86 L82 101 L86 106 H34 L38 101 Z" fill="#fff" stroke="#111" stroke-width="1"/>
+    </svg>

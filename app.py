@@ -2254,6 +2254,75 @@ def cashbook():
     totals = {'in': round(sum(r['money_in'] for r in rows), 2), 'out': round(sum(r['money_out'] for r in rows), 2)}
     return render_template('cashbook.html', rows=rows, opening=opening, closing=balance, totals=totals, start=start, end=end)
 
+# -- ID cards (students and staff) --------------------------------------------------------------------------
+ID_CARD_ROLES=('Administrator','Headteacher','Admissions Officer','Proprietor')
+
+def _card_validity(today=None):
+    """Cards run to the end of the school year: 31 July."""
+    today=today or date.today()
+    end=date(today.year+1 if today.month>=8 else today.year,7,31)
+    return today.strftime('%d %b %Y'), end.strftime('%d %b %Y')
+
+def _ink_on(hex_colour):
+    """Dark or white text, whichever reads better on the given background colour (WCAG contrast)."""
+    h=hex_colour.lstrip('#'); rgb=[int(h[i:i+2],16)/255 for i in (0,2,4)]
+    lum=sum(w*(c/12.92 if c<=0.03928 else ((c+0.055)/1.055)**2.4) for w,c in zip((0.2126,0.7152,0.0722),rgb))
+    return '#1b1424' if (lum+0.05)/0.05 > 1.05/(lum+0.05) else '#ffffff'
+
+def _card_date(value):
+    try: return date.fromisoformat(value).strftime('%d %b %Y')
+    except (TypeError,ValueError): return value or '—'
+
+def _student_card(s):
+    issued,expires=_card_validity()
+    stream,colour=CLASS_GEMS.get((s['class_name'] or '').strip().lower(),('',''))
+    dob=''
+    if s['dob']:
+        try: dob=date.fromisoformat(s['dob']).strftime('%d %b %Y')
+        except ValueError: dob=s['dob']
+    return {'kind':'Student','name':f"{s['first_name']} {s['last_name']}",'number':s['admission_no'],'photo':s['photo_path'],
+            'lines':[('Class',(s['class_name'] or 'Not assigned')+(f' · {stream}' if stream else '')),('Date of birth',dob or '—'),('Gender',s['gender'] or '—'),
+                     ('Day / boarding',(s['residence']+' student') if s['residence'] else '—')],
+            'back':[('Parent / guardian',s['guardian_name'] or '—'),('Guardian phone',s['guardian_phone'] or '—'),('Emergency contact',' '.join(x for x in (s['emergency_name'] or '',s['emergency_phone'] or '') if x) or '—'),
+                    ('Admitted',_card_date(s['admission_date']))],
+            'stripe':colour or '#50106e','ink':_ink_on(colour or '#50106e'),'issued':issued,'expires':expires}
+
+def _staff_card(r):
+    p=r['payload']; issued,expires=_card_validity()
+    return {'kind':'Staff','name':p.get('full_name') or r['title'],'number':p.get('staff_number') or f"KGI-STF-{r['id']:04d}",'photo':p.get('passport_photo_path'),
+            'lines':[('Position',p.get('position') or '—'),('Department',p.get('department') or '—'),('Phone',p.get('phone') or '—')],
+            'back':[('Email',p.get('email') or '—'),('Employed since',_card_date(p.get('employment_date'))),('Qualifications',p.get('qualification') or '—')],
+            'stripe':'#50106e','ink':'#ffffff','issued':issued,'expires':expires}
+
+@app.route('/students/<int:student_id>/id-card')
+@roles_required(*ID_CARD_ROLES)
+def student_id_card(student_id):
+    s=db().execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?',(student_id,)).fetchone()
+    if not s: abort(404)
+    audit('view','id_card',student_id,'Opened student ID card')
+    return render_template('id_cards.html',cards=[_student_card(s)],title=f"ID card · {s['first_name']} {s['last_name']}",back_url=url_for('student_detail',student_id=student_id))
+
+@app.route('/id-cards/students')
+@roles_required(*ID_CARD_ROLES)
+def student_id_cards():
+    class_id,class_name=_selected_class()
+    sql="SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active'"; args=[]
+    if class_id: sql+=' AND s.class_id=?'; args.append(class_id)
+    rows=db().execute(sql+' ORDER BY c.id,s.last_name,s.first_name',args).fetchall()
+    audit('view','id_card',None,f'Opened student ID cards ({class_name or "all classes"})')
+    return render_template('id_cards.html',cards=[_student_card(s) for s in rows],title='Student ID cards'+(f' · {class_name}' if class_name else ''),
+                           back_url=url_for('students'),classes=_class_options(),class_id=class_id,batch='students')
+
+@app.route('/id-cards/staff')
+@roles_required('Administrator','Proprietor','Headteacher')
+def staff_id_cards():
+    rid=request.args.get('record_id','')
+    rows=[r for r in _records('staff') if (not rid.isdigit() or r['id']==int(rid)) and r['payload'].get('employment_status')!='Separated']
+    if rid.isdigit() and not rows: abort(404)
+    audit('view','id_card',int(rid) if rid.isdigit() else None,'Opened staff ID cards')
+    return render_template('id_cards.html',cards=[_staff_card(r) for r in sorted(rows,key=lambda r:(r['payload'].get('full_name') or '').lower())],
+                           title='Staff ID cards',back_url=url_for('module_list',key='staff'),batch='staff')
+
 # -- pupil's report sheet (matches the school's printed report sheet) ----------------------------------------
 TERM_WORDS={'Term 1':'FIRST','Term 2':'SECOND','Term 3':'THIRD'}
 # Each school level prints its own version of the sheet: heading, phone numbers, motto line, fees note and default subjects.
