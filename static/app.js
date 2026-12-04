@@ -237,21 +237,39 @@ document.addEventListener('change', function (e) {
 })();
 
 /* Offline mode: after signing in, ask the service worker to download this person's menu pages and entry forms in the
-   background, so the system works offline without opening every page first. The worker repeats this at most every 20 minutes. */
+   background, so the system works offline without opening every page first. Pages saved in the last 20 minutes are
+   skipped, so an interrupted download simply carries on next time. Shows progress, then "Ready to work offline". */
 (function () {
   if (!('serviceWorker' in navigator) || !document.querySelector('.sidebar nav')) return;
-  if (navigator.connection && navigator.connection.saveData) return;       // respect the phone's data saver
-  function start() {
-    if (!navigator.onLine) return;
-    var urls = [];
+  var saveData = navigator.connection && navigator.connection.saveData;
+  function urls() {
+    var list = ['/'];
     Array.prototype.forEach.call(document.querySelectorAll('.sidebar nav a[href]'), function (a) {
       if (a.origin !== location.origin) return;
-      urls.push(a.pathname + a.search);
+      list.push(a.pathname + a.search);
       var m = a.pathname.match(/^\/modules\/([a-z0-9-]+)$/);
-      if (m) urls.push('/modules/' + m[1] + '/new');
+      if (m) list.push('/modules/' + m[1] + '/new');
     });
-    urls.push('/', '/students/new', '/fees/new', '/change-password');
-    navigator.serviceWorker.ready.then(function (r) { if (r.active) r.active.postMessage({ kg: 'warm', urls: urls }); });
+    return list.concat(['/students/new', '/fees/new', '/change-password']);
   }
-  if (document.readyState === 'complete') setTimeout(start, 1500); else window.addEventListener('load', function () { setTimeout(start, 1500); });
+  function warm() {
+    if (!navigator.onLine || saveData) return;
+    navigator.serviceWorker.ready.then(function (r) { if (r.active) r.active.postMessage({ kg: 'warm', urls: urls() }); });
+  }
+  var chip = null, hide = null;
+  function say(text, ok) {
+    if (!chip) { chip = document.createElement('div'); chip.className = 'kg-ready'; chip.setAttribute('role', 'status'); document.body.appendChild(chip); }
+    clearTimeout(hide); chip.textContent = text; chip.classList.toggle('ok', !!ok); chip.hidden = false;
+    if (ok) hide = setTimeout(function () { chip.hidden = true; }, 5000);
+  }
+  navigator.serviceWorker.addEventListener('message', function (e) {
+    var m = e.data || {}; if (m.kg !== 'warm') return;
+    var announced = false; try { announced = sessionStorage.getItem('kg-ready') === '1'; } catch (x) {}
+    if (!m.finished) { if (m.saved) say('Getting ready to work offline… ' + m.done + ' of ' + m.total + ' pages'); }
+    else if (m.saved || !announced) { say('✓ Ready to work offline', true); try { sessionStorage.setItem('kg-ready', '1'); } catch (x) {} }
+  });
+  navigator.serviceWorker.addEventListener('controllerchange', function () { setTimeout(warm, 500); });   // new offline code took over
+  window.addEventListener('online', function () { setTimeout(warm, 2000); });
+  setInterval(function () { if (document.visibilityState === 'visible') warm(); }, 10 * 60 * 1000);
+  if (document.readyState === 'complete') setTimeout(warm, 800); else window.addEventListener('load', function () { setTimeout(warm, 800); });
 })();
