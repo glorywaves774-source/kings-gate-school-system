@@ -827,7 +827,7 @@ def fee_new(student_id):
                 if purpose and purpose!=invoice_no: notes=(f'Purpose: {purpose}. '+notes).strip()
                 purpose=invoice['invoice_no']
             receipt=SCHOOL_CODE+'-R-'+datetime.now().strftime('%Y%m%d%H%M%S')+'-'+secrets.token_hex(2).upper()
-            cur=conn.execute('INSERT INTO fees(receipt_no,student_id,amount,payment_date,payment_method,purpose,received_by,notes) VALUES(?,?,?,?,?,?,?,?)',(receipt,student_id,amount,payment_date,payment_method,purpose,current_user()['full_name'],notes))
+            cur=conn.execute('INSERT INTO fees(receipt_no,student_id,amount,payment_date,payment_method,purpose,received_by,notes) VALUES(?,?,?,?,?,?,?,?)',(receipt,student_id,amount,payment_date,payment_method,purpose,HIDDEN_NAME if viewer_is_super() else current_user()['full_name'],notes))
             conn.commit(); audit('create','fee',cur.lastrowid,receipt)
             if f.get('sms_receipt')=='yes':
                 sent_ok=_send_receipt_sms(s,amount,receipt)
@@ -1226,7 +1226,7 @@ def users():
         f=request.form; username=f.get('username','').strip(); password=f.get('password',''); name=f.get('full_name','').strip(); choice=f.get('role',''); role,super_flag=_split_role(choice); assigned=normalise_assigned(role,f.get('assigned_class'))
         linked_student=f.get('student_id','').strip(); linked_children=[x for x in request.form.getlist('child_ids') if x.isdigit()]
         if role=='Administrator' and not is_super_admin(current_user()):
-            flash('Only a Super Admin can create Administrator or Super Admin accounts.','error')
+            flash('Your account cannot create Administrator accounts.','error')
         elif not username or not password or len(password)<12 or not name or choice not in _roles_for(current_user()):
             flash('Provide a name, username, supported role, and password of at least 12 characters.','error')
         elif assigned is False:
@@ -1248,10 +1248,10 @@ def users():
                     for child_id in child_ids:
                         conn.execute('INSERT OR IGNORE INTO parent_children(user_id,student_id) VALUES(?,?)',(cur.lastrowid,child_id))
                 conn.commit(); audit('create','user',cur.lastrowid,f'{username} ({choice})'); flash('User account created. The user must change the temporary password at first sign-in. Parent accounts are linked to all selected children.','success')
-            except sqlite3.IntegrityError: flash('Username already exists.','error')
+            except sqlite3.IntegrityError: flash('That username cannot be used. Choose another.','error')
         return redirect(url_for('users'))
     all_students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
-    user_rows=conn.execute('SELECT u.*,s.admission_no linked_admission_no,s.first_name linked_first_name,s.last_name linked_last_name FROM users u LEFT JOIN students s ON s.id=u.student_id ORDER BY u.id DESC').fetchall()
+    user_rows=conn.execute('SELECT u.*,s.admission_no linked_admission_no,s.first_name linked_first_name,s.last_name linked_last_name FROM users u LEFT JOIN students s ON s.id=u.student_id '+('' if viewer_is_super() else 'WHERE NOT (u.role=\'Administrator\' AND u.super_admin=1) ')+'ORDER BY u.id DESC').fetchall()
     parent_child_map={row['id']:[x['student_id'] for x in conn.execute('SELECT student_id FROM parent_children WHERE user_id=?',(row['id'],)).fetchall()] for row in user_rows if row['role']=='Parent/Guardian'}
     return render_template('users.html', users=user_rows, roles=_roles_for(current_user()), classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), students=all_students,parent_child_map=parent_child_map,st_choices=[(st_value(c),st_label(list(c))) for c in SUBJECT_TEACHER_CHOICES])
 
@@ -1278,6 +1278,34 @@ def is_super_admin(user):
 def role_label(user):
     return SUPER_ADMIN if is_super_admin(user) else user['role']
 app.jinja_env.globals.update(role_label=role_label, is_super_admin=is_super_admin)
+SCHOOL_TZ=os.environ.get('SCHOOL_TZ','Africa/Accra')   # Ghana: UTC+0 all year
+def school_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(SCHOOL_TZ))
+    except Exception:
+        return datetime.utcnow()
+def greeting(now=None):
+    """Good morning (5am-noon), afternoon (noon-5pm), evening (5pm-9pm) or night (9pm-5am), by school time."""
+    h=(now or school_now()).hour
+    return 'Good morning' if 5<=h<12 else 'Good afternoon' if 12<=h<17 else 'Good evening' if 17<=h<21 else 'Good night'
+app.jinja_env.globals.update(greeting=greeting)
+
+HIDDEN_NAME='School office'   # how a Super Admin appears to everyone else
+def viewer_is_super():
+    return is_super_admin(current_user())
+def super_admin_ids(conn=None):
+    return {r[0] for r in (conn or db()).execute("SELECT id FROM users WHERE role='Administrator' AND super_admin=1").fetchall()}
+def super_only(fn):
+    """Pages that exist only for the Super Admin. Everyone else gets 'not found', so the page is not even hinted at."""
+    @wraps(fn)
+    @login_required
+    def wrapped(*args, **kwargs):
+        if not viewer_is_super(): abort(404)
+        return fn(*args, **kwargs)
+    return wrapped
+app.jinja_env.globals.update(viewer_is_super=viewer_is_super)
+
 def _roles_for(viewer):
     """Roles the signed-in user may hand out. Only a Super Admin can create Administrators and Super Admins."""
     return [SUPER_ADMIN]+ASSIGNABLE_ROLES if is_super_admin(viewer) else [r for r in ASSIGNABLE_ROLES if r!='Administrator']
@@ -1317,10 +1345,10 @@ def _release_user_refs(conn, uid):
 @roles_required('Administrator')
 def user_edit(user_id):
     conn=db(); u=conn.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
-    if not u: abort(404)
+    if not u or (is_super_admin(u) and not viewer_is_super()): abort(404)
     me=current_user()['id']==user_id
     if _guard_admin_account(u):
-        flash('Only a Super Admin can change Administrator or Super Admin accounts.','error'); return redirect(url_for('users'))
+        flash('Your account cannot change other Administrator accounts.','error'); return redirect(url_for('users'))
     if request.method=='POST':
         f=request.form; username=f.get('username','').strip(); name=f.get('full_name','').strip(); choice=f.get('role','') if not me else role_label(u)
         role,super_flag=_split_role(choice)
@@ -1344,7 +1372,7 @@ def user_edit(user_id):
                 conn.execute('UPDATE users SET password_hash=?,must_change_password=1 WHERE id=?',(generate_password_hash(password),user_id)); changes.append('password reset')
             conn.commit(); audit('update','user',user_id,u['username']+': '+(', '.join(changes) or 'no changes')); flash('User account updated.'+(' The user must change the temporary password at next sign-in.' if password else ''),'success')
         except sqlite3.IntegrityError:
-            conn.rollback(); flash('Username already exists.','error'); return redirect(url_for('user_edit',user_id=user_id))
+            conn.rollback(); flash('That username cannot be used. Choose another.','error'); return redirect(url_for('user_edit',user_id=user_id))
         return redirect(url_for('users'))
     classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall()
     students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
@@ -1355,9 +1383,9 @@ def user_edit(user_id):
 @roles_required('Administrator')
 def user_delete(user_id):
     conn=db(); u=conn.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
-    if not u: abort(404)
+    if not u or (is_super_admin(u) and not viewer_is_super()): abort(404)
     if user_id==current_user()['id']: flash('You cannot delete your own account.','error')
-    elif _guard_admin_account(u): flash('Only a Super Admin can delete Administrator or Super Admin accounts.','error')
+    elif _guard_admin_account(u): flash('Your account cannot delete Administrator accounts.','error')
     elif is_super_admin(u) and u['active'] and _active_super_count(conn,user_id)==0: flash('This is the only active Super Admin and cannot be deleted.','error')
     elif not request.form.get('confirm'): flash('Tick the box to confirm the deletion.','error'); return redirect(url_for('user_edit',user_id=user_id))
     elif u['role']=='Administrator' and u['active'] and _active_admin_count(conn,user_id)==0: flash('This is the only active Administrator and cannot be deleted.','error')
@@ -1374,7 +1402,8 @@ def user_toggle(user_id):
     if user_id == current_user()['id']: flash('You cannot deactivate your own account.','error')
     else:
         u=db().execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
-        if u and _guard_admin_account(u): flash('Only a Super Admin can suspend or reactivate Administrator or Super Admin accounts.','error')
+        if not u or (is_super_admin(u) and not viewer_is_super()): abort(404)
+        if u and _guard_admin_account(u): flash('Your account cannot suspend or reactivate Administrator accounts.','error')
         elif u and is_super_admin(u) and u['active'] and _active_super_count(db(),user_id)==0: flash('This is the only active Super Admin and cannot be suspended.','error')
         elif u: db().execute('UPDATE users SET active=? WHERE id=?',(0 if u['active'] else 1,user_id)); db().commit(); audit('change_status','user',user_id,u['username']); flash('User account status updated.','success')
     return redirect(url_for('users'))
@@ -1439,7 +1468,7 @@ def change_password():
     return render_template('change_password.html')
 
 @app.route('/admin/backup')
-@roles_required('Administrator')
+@super_only
 def download_backup():
     data=_dump_sql().encode('utf-8')
     # Ship a portable SQL backup rather than relying on SQLite's newer serialize API.
@@ -1495,7 +1524,7 @@ def document_files():
             if os.path.exists(path): os.remove(path)
             raise
         return redirect(url_for('document_files'))
-    rows=conn.execute('SELECT d.*,u.full_name uploader,s.admission_no,s.first_name,s.last_name FROM document_files d JOIN users u ON u.id=d.uploaded_by LEFT JOIN students s ON s.id=d.student_id ORDER BY d.id DESC LIMIT 300').fetchall()
+    rows=conn.execute('SELECT d.*,CASE WHEN u.super_admin=1 AND '+('0' if viewer_is_super() else '1')+' THEN \''+HIDDEN_NAME+'\' ELSE u.full_name END uploader,s.admission_no,s.first_name,s.last_name FROM document_files d JOIN users u ON u.id=d.uploaded_by LEFT JOIN students s ON s.id=d.student_id ORDER BY d.id DESC LIMIT 300').fetchall()
     students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
     return render_template('document_files.html',files=rows,students=students)
 
@@ -1513,6 +1542,7 @@ def document_download(file_id):
 @app.route('/audit')
 @roles_required('Administrator')
 def audit_page():
+    if not viewer_is_super(): abort(404)
     rows=db().execute('SELECT a.*,u.username FROM audit_log a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 250').fetchall()
     return render_template('audit.html', rows=rows)
 
@@ -2497,7 +2527,7 @@ def _admission_row(record_id):
 @roles_required('Administrator','Headteacher','Admissions Officer')
 def admission_history(record_id):
     row = _admission_row(record_id)
-    history = db().execute('SELECT h.*,u.full_name FROM admission_history h LEFT JOIN users u ON u.id=h.changed_by WHERE h.record_id=? ORDER BY h.id', (record_id,)).fetchall()
+    history = db().execute('SELECT h.*,CASE WHEN u.super_admin=1 AND '+('0' if viewer_is_super() else '1')+' THEN \''+HIDDEN_NAME+'\' ELSE u.full_name END full_name FROM admission_history h LEFT JOIN users u ON u.id=h.changed_by WHERE h.record_id=? ORDER BY h.id', (record_id,)).fetchall()
     return render_template('admission_history.html', record=row, p=_payload_of(row), history=history)
 
 @app.route('/modules/admissions/<int:record_id>/letter')
@@ -2520,7 +2550,7 @@ def _dump_sql():
 RESTORE_REQUIRED_TABLES = {'users', 'students', 'classes', 'fees', 'school_records', 'audit_log'}
 
 @app.route('/admin/restore', methods=['GET', 'POST'])
-@roles_required('Administrator')
+@super_only
 def restore_backup():
     if request.method == 'POST':
         upload = request.files.get('backup_file')
@@ -2694,7 +2724,7 @@ def communications():
 @roles_required('Administrator', 'Headteacher')
 def message_log_page():
     status_filter = request.args.get('status', '')
-    sql = 'SELECT m.*,u.full_name sender FROM message_log m LEFT JOIN users u ON u.id=m.sent_by'
+    sql = 'SELECT m.*,CASE WHEN u.super_admin=1 AND '+('0' if viewer_is_super() else '1')+' THEN \''+HIDDEN_NAME+'\' ELSE u.full_name END sender FROM message_log m LEFT JOIN users u ON u.id=m.sent_by'
     args = []
     if status_filter in ('Sent', 'Failed'): sql += ' WHERE m.status=?'; args.append(status_filter)
     rows = db().execute(sql + ' ORDER BY m.id DESC LIMIT 300', args).fetchall()
