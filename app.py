@@ -616,7 +616,7 @@ def students():
         sql+=f' AND c.name IN {_in(_sc)}'; args+=_sc
     sql+=' ORDER BY s.last_name,s.first_name'
     rows=conn.execute(sql,args).fetchall()
-    return render_template('students.html', students=rows, student_choices=[x for x in conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id ORDER BY s.last_name,s.first_name").fetchall() if _sc is None or x['class_name'] in _sc], classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender,'residence':request.args.get('residence','')}, can_manage=current_user()['role'] in MANAGE_ROLES)
+    return render_template('students.html', students=rows, student_choices=[x for x in conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,s.class_id,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id ORDER BY s.last_name,s.first_name").fetchall() if (_sc is None or x['class_name'] in _sc) and (not class_id.isdigit() or x['class_id']==int(class_id))], classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender,'residence':request.args.get('residence','')}, can_manage=current_user()['role'] in MANAGE_ROLES)
 
 @app.route('/students/new', methods=['GET','POST'])
 @roles_required(*MANAGE_ROLES)
@@ -869,14 +869,15 @@ def reports():
 @app.route('/invoices')
 @roles_required('Administrator','Accountant','Proprietor','Headteacher')
 def invoices():
-    q=request.args.get('q','').strip()
+    q=request.args.get('q','').strip(); class_id,class_name=_selected_class()
+    cls_sql,cls_args=(' AND s.class_id=?',[class_id]) if class_id else ('',[])
     rows=db().execute('''SELECT i.*,s.admission_no,s.first_name,s.last_name,c.name class_name,
       COALESCE((SELECT SUM(f.amount) FROM fees f WHERE f.student_id=i.student_id AND f.purpose=i.invoice_no),0) paid
       FROM fee_invoices i JOIN students s ON s.id=i.student_id LEFT JOIN classes c ON c.id=s.class_id
-      WHERE s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR i.invoice_no LIKE ?
-      ORDER BY i.due_date DESC,i.id DESC LIMIT 500''',(f'%{q}%',f'%{q}%',f'%{q}%')).fetchall()
+      WHERE (s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR i.invoice_no LIKE ?)'''+cls_sql+'''
+      ORDER BY i.due_date DESC,i.id DESC LIMIT 500''',[f'%{q}%',f'%{q}%',f'%{q}%']+cls_args).fetchall()
     rows=[dict(r, balance=max(0,float(r['amount'])-float(r['discount'])-float(r['paid']))) for r in rows]
-    return render_template('invoices.html',invoices=rows,q=q,can_manage=current_user()['role'] in {'Administrator','Accountant'})
+    return render_template('invoices.html',invoices=rows,q=q,can_manage=current_user()['role'] in {'Administrator','Accountant'},classes=_class_options(),class_id=class_id,class_name=class_name)
 
 @app.route('/invoices/new',methods=['GET','POST'])
 @roles_required('Administrator','Accountant')
@@ -1008,32 +1009,48 @@ def export_students():
 @app.route('/fees/new')
 @roles_required('Administrator','Accountant')
 def fee_student_select():
-    q=request.args.get('q','').strip()
+    q=request.args.get('q','').strip(); class_id,class_name=_selected_class()
+    cls_sql,cls_args=(' AND class_id=?',[class_id]) if class_id else ('',[])
     rows=db().execute('''SELECT id,admission_no,first_name,last_name FROM students
-      WHERE status='Active' AND (first_name||' '||last_name LIKE ? OR admission_no LIKE ?)
-      ORDER BY last_name,first_name LIMIT 100''',(f'%{q}%',f'%{q}%')).fetchall()
-    return render_template('fee_student_select.html', students=rows, q=q)
+      WHERE status='Active' AND (first_name||' '||last_name LIKE ? OR admission_no LIKE ?)'''+cls_sql+'''
+      ORDER BY last_name,first_name LIMIT '''+('500' if class_id else '100'),[f'%{q}%',f'%{q}%']+cls_args).fetchall()
+    return render_template('fee_student_select.html', students=rows, q=q, classes=_class_options(), class_id=class_id, class_name=class_name)
 
-def _fee_tile_figures():
+def _selected_class():
+    """The class picked in a page's Class filter (?class_id=), as (id, name), or (None, '') for all classes."""
+    cid=request.args.get('class_id','').strip()
+    if not cid.isdigit(): return None,''
+    row=db().execute('SELECT id,name FROM classes WHERE id=?',(int(cid),)).fetchone()
+    if not row: abort(404)
+    return row['id'],row['name']
+
+def _class_options():
+    return db().execute('SELECT id,name FROM classes WHERE active=1 ORDER BY id').fetchall()
+
+def _fee_tile_figures(class_id=None, class_name=''):
     """Fees collected this month and the arrears summary, for the fee tiles on the dashboard and the Fees & Receipts page."""
     today=date.today()
-    month=db().execute('SELECT COALESCE(SUM(amount),0) FROM fees WHERE payment_date>=? AND payment_date<=?',(today.replace(day=1).isoformat(),today.isoformat())).fetchone()[0]
-    rows,tot=_arrears_data()
+    sql='SELECT COALESCE(SUM(f.amount),0) FROM fees f JOIN students s ON s.id=f.student_id WHERE f.payment_date>=? AND f.payment_date<=?'; args=[today.replace(day=1).isoformat(),today.isoformat()]
+    if class_id: sql+=' AND s.class_id=?'; args.append(class_id)
+    month=db().execute(sql,args).fetchone()[0]
+    rows,tot=_arrears_data(class_name)
     return month,{'total':tot['balance'],'overdue':tot['overdue'],'pupils':len(rows)}
 
 @app.route('/fees')
 @roles_required('Administrator','Accountant','Proprietor','Headteacher')
 def fees_directory():
-    q=request.args.get('q','').strip()
+    q=request.args.get('q','').strip(); class_id,class_name=_selected_class()
+    cls_sql,cls_args=(' AND s.class_id=?',[class_id]) if class_id else ('',[])
     rows=db().execute('''SELECT f.*,s.admission_no,s.first_name,s.last_name,c.name class_name
       FROM fees f JOIN students s ON s.id=f.student_id LEFT JOIN classes c ON c.id=s.class_id
-      WHERE s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR f.receipt_no LIKE ?
-      ORDER BY f.payment_date DESC,f.id DESC LIMIT 500''',(f'%{q}%',f'%{q}%',f'%{q}%')).fetchall()
-    total=db().execute('SELECT COALESCE(SUM(amount),0) FROM fees').fetchone()[0]
+      WHERE (s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR f.receipt_no LIKE ?)'''+cls_sql+'''
+      ORDER BY f.payment_date DESC,f.id DESC LIMIT 500''',[f'%{q}%',f'%{q}%',f'%{q}%']+cls_args).fetchall()
+    total=db().execute('SELECT COALESCE(SUM(f.amount),0) FROM fees f JOIN students s ON s.id=f.student_id WHERE 1=1'+cls_sql,cls_args).fetchone()[0]
     match=db().execute('''SELECT COALESCE(SUM(f.amount),0) amt,COUNT(*) n FROM fees f JOIN students s ON s.id=f.student_id
-      WHERE s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR f.receipt_no LIKE ?''',(f'%{q}%',f'%{q}%',f'%{q}%')).fetchone()
-    fees_month, arrears = _fee_tile_figures()
-    return render_template('fees.html', fees=rows, q=q, total=total, match_total=match['amt'], match_count=match['n'], can_record=current_user()['role'] in {'Administrator','Accountant'}, fees_month=fees_month, arrears=arrears)
+      WHERE (s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR f.receipt_no LIKE ?)'''+cls_sql,[f'%{q}%',f'%{q}%',f'%{q}%']+cls_args).fetchone()
+    fees_month, arrears = _fee_tile_figures(class_id, class_name)
+    return render_template('fees.html', fees=rows, q=q, total=total, match_total=match['amt'], match_count=match['n'], can_record=current_user()['role'] in {'Administrator','Accountant'}, fees_month=fees_month, arrears=arrears,
+                           classes=_class_options(), class_id=class_id, class_name=class_name)
 
 @app.route('/export/students.xlsx')
 @roles_required(*STUDENT_ACCESS_ROLES)
@@ -1545,11 +1562,12 @@ def _module_allowed(key):
         if not class_scope(current_user()): abort(403)
     return cfg
 
-def _module_rows(key):
+def _module_rows(key, class_name=''):
     _module_allowed(key)
     user = current_user()
     sql = 'SELECT r.*,s.admission_no,s.first_name,s.last_name FROM school_records r LEFT JOIN students s ON s.id=r.student_id WHERE r.module_key=?'
     args = [key]
+    if class_name: sql += ' AND r.class_name=?'; args.append(class_name)
     if user['role'] in TEACHER_ROLES and key in CLASS_SCOPED_KEYS:
         _sc=class_scope(user); sql += f' AND r.class_name IN {_in(_sc)}'; args += _sc
     if key in {'welfare','health'} and user['role'] not in {'Administrator','Headteacher'}:
@@ -1686,11 +1704,17 @@ def _save_module_record(key, record_id=None):
     if key=='admissions': _record_admission_history(record_id,status,old_status)
     return record_id
 
+def _module_has_class(cfg):
+    return any(f[2]=='class' for f in cfg['fields'])
+
 @app.route('/modules/<key>')
 @login_required
 def module_list(key):
     cfg=_module_allowed(key)
-    rows=_module_rows(key)
+    class_id,class_name=_selected_class() if _module_has_class(cfg) else (None,'')
+    _sc=class_scope(current_user()) if key in CLASS_SCOPED_KEYS else None
+    if class_name and _sc is not None and class_name not in _sc: abort(403)
+    rows=_module_rows(key,class_name)
     search=request.args.get('q','').strip()
     selected_record=request.args.get('record_id','').strip()
     staff_choices=[]
@@ -1736,7 +1760,9 @@ def module_list(key):
                 except (ValueError,TypeError): pass
             item['category']=p.get('category',item['category']); item['unit']=p.get('unit') or item['unit']
         inventory_summary=sorted([dict(v,quantity=round(v['quantity'],2),low=v['quantity']<=v['minimum'],negative=v['quantity']<0) for v in balances.values()],key=lambda x:x['name'].casefold())
-    return render_template('module_list.html',cfg=cfg,key=key,records=unpacked,inventory_summary=inventory_summary,search=search,selected_record=selected_record,staff_choices=staff_choices)
+    class_choices=[c for c in _class_options() if _sc is None or c['name'] in _sc] if _module_has_class(cfg) else []
+    return render_template('module_list.html',cfg=cfg,key=key,records=unpacked,inventory_summary=inventory_summary,search=search,selected_record=selected_record,staff_choices=staff_choices,
+                           class_choices=class_choices,class_id=class_id,class_name=class_name)
 
 @app.route('/modules/<key>/new',methods=['GET','POST'])
 @login_required
@@ -1802,7 +1828,10 @@ def module_edit(key,record_id):
 @login_required
 def module_export(key):
     cfg=_module_allowed(key)
-    rows=_module_rows(key)
+    class_id,class_name=_selected_class() if _module_has_class(cfg) else (None,'')
+    _sc=class_scope(current_user()) if key in CLASS_SCOPED_KEYS else None
+    if class_name and _sc is not None and class_name not in _sc: abort(403)
+    rows=_module_rows(key,class_name)
     output=io.StringIO()
     writer=csv.writer(output)
     writer.writerow(['Record ID','Title','Date','Status','Student Admission No','Student Name','Details'])

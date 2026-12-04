@@ -301,3 +301,4 @@ th,td{padding-left:12px;padding-right:12px}
 .stat-card.t-slate{background:linear-gradient(135deg,#27404d,#365a6b)}
 .residence-note{margin:-8px 0 18px}
 @media(max-width:760px){.stat-grid.residence-grid{grid-template-columns:1fr}}
+.class-filter-note{margin:0 0 12px;padding:8px 12px;border-radius:9px;background:#f3e9fa;color:#50106e;font-size:14px}
