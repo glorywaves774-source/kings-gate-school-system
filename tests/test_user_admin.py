@@ -29,7 +29,7 @@ def test_edit_details_role_class_and_password_reset():
     assert Agent.__init__ and A.app.test_client().post('/login', data={'username': 'ua_t1_new', 'password': 'BrandNewTemp2026!'}).status_code == 302
     # blank password keeps it; duplicate username refused
     r = ag.c.post(f'/users/{i}/edit', data={'_csrf': tok, 'full_name': 'Ama Mensah', 'username': 'ua_boss', 'role': 'Teacher'}, follow_redirects=True)
-    assert b'Username already exists' in r.data and row('ua_t1_new')
+    assert b'That username cannot be used' in r.data and row('ua_t1_new')
 
 
 def test_cannot_edit_own_role_or_delete_self_or_last_admin():

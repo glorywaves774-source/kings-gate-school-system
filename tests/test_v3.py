@@ -265,6 +265,9 @@ def test_09_admission_history_and_letter():
 
 def test_10_backup_restore_round_trip_and_safeguards():
     a = admin()
+    assert a.get('/admin/backup').status_code == 404       # backups are for the Super Admin only
+    with A.app.app_context():
+        c = A.db(); c.execute("UPDATE users SET super_admin=1 WHERE username='v3_admin'"); c.commit()
     backup = a.get('/admin/backup'); assert backup.status_code == 200 and b'CREATE TABLE' in backup.data
     assert 'kings_gate_backup_' in backup.headers['Content-Disposition']
     add_student('V3-RESTORE-ME', 'Temp', 'Student', 'Basic 4')
@@ -273,7 +276,7 @@ def test_10_backup_restore_round_trip_and_safeguards():
     assert b'valid school backup' in a.post('/admin/restore', {'confirm': 'RESTORE', 'backup_file': (io.BytesIO(b'this is not sql at all;'), 'bad.sql')}, content_type='multipart/form-data', follow_redirects=True).data
     assert b'valid school backup' in a.post('/admin/restore', {'confirm': 'RESTORE', 'backup_file': (io.BytesIO(b"ATTACH DATABASE '/tmp/x.db' AS x;"), 'evil.sql')}, content_type='multipart/form-data', follow_redirects=True).data
     with A.app.app_context(): assert A.db().execute("SELECT COUNT(*) n FROM students WHERE admission_no='V3-RESTORE-ME'").fetchone()['n'] == 1     # untouched
-    assert Agent('v3_head').get('/admin/restore').status_code == 403
+    assert Agent('v3_head').get('/admin/restore').status_code == 404   # does not exist for anyone but the Super Admin
     res = a.post('/admin/restore', {'confirm': 'RESTORE', 'backup_file': (io.BytesIO(backup.data), 'good.sql')}, content_type='multipart/form-data')
     assert res.status_code == 302 and '/login' in res.headers['Location']
     with A.app.app_context():

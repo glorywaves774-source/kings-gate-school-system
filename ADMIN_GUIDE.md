@@ -18,6 +18,8 @@ The Super Admin is the top account. It can do everything an Administrator can, a
 
 Ordinary Administrators can still manage every other account and can edit their own name and username.
 
+The Super Admin is invisible to everyone else, including other Administrators, the Proprietor and the Headteacher: Super Admin accounts are not listed under User access, cannot be opened, and anything a Super Admin records shows "School office" as the person responsible. Only the Super Admin can see the audit log (everything every user, including Administrators, has done), download a database backup or restore one. Automatic emailed backups continue as before.
+
 When the system starts and no active Super Admin exists, it promotes one active Administrator automatically: the account named in the `SUPER_ADMIN_USERNAME` setting if set, otherwise the initial `admin` account, otherwise the oldest Administrator. The last active Super Admin cannot be demoted, suspended or deleted. To add another Super Admin, sign in as a Super Admin, open **User access** and choose the **Super Admin** role.
 
 ## Backups

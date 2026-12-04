@@ -1,0 +1,24 @@
+{# Phone bottom tab bar (UI standard kit): the main pages for this person's role, plus Menu. Shown only at phone widths. #}
+{% set r = current_user.role %}
+{% set icons = {
+ 'home':'<path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+ 'students':'<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
+ 'fees':'<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>',
+ 'att':'<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4M16 3v4M8 14l3 3 5-6"/>',
+ 'marks':'<path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3"/>',
+ 'invoice':'<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+ 'arrears':'<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/>',
+ 'pay':'<path d="M12 5v14M5 12h14"/>',
+ 'book':'<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>',
+ 'box':'<path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/>',
+ 'cal':'<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
+ 'adm':'<circle cx="10" cy="8" r="4"/><path d="M3 21c0-4 3-6.5 7-6.5M18 14v7M14.5 17.5h7"/>'} %}
+{% if r in ['Parent/Guardian','Student'] %}{% set tabs = [('portal','My portal','home',url_for('portal'))] %}
+{% elif r == 'Accountant' %}{% set tabs = [('fees','Fees','fees',url_for('fees_directory')),('pay','Pay','pay',url_for('fee_student_select')),('inv','Invoices','invoice',url_for('invoices')),('arr','Arrears','arrears',url_for('fees_arrears'))] %}
+{% elif r in ['Class Teacher','Subject Teacher','Teacher'] %}{% set tabs = [('home','Home','home',url_for('dashboard')),('students','Pupils','students',url_for('students')),('att','Register','att',url_for('module_list',key='attendance')),('marks','Marks','marks',url_for('module_list',key='assessments'))] %}
+{% elif r == 'Admissions Officer' %}{% set tabs = [('home','Home','home',url_for('dashboard')),('students','Pupils','students',url_for('students')),('adm','Admissions','adm',url_for('module_list',key='admissions'))] %}
+{% elif r == 'Librarian' %}{% set tabs = [('lib','Library','book',url_for('module_list',key='library')),('od','Overdue','arrears',url_for('library_overdue')),('cal','Calendar','cal',url_for('module_list',key='calendar'))] %}
+{% elif r == 'Storekeeper' %}{% set tabs = [('inv','Inventory','box',url_for('module_list',key='inventory')),('cal','Calendar','cal',url_for('module_list',key='calendar'))] %}
+{% elif r == 'Proprietor' %}{% set tabs = [('home','Home','home',url_for('dashboard')),('students','Pupils','students',url_for('students')),('fees','Fees','fees',url_for('fees_directory')),('arr','Arrears','arrears',url_for('fees_arrears'))] %}
+{% else %}{% set tabs = [('home','Home','home',url_for('dashboard')),('students','Pupils','students',url_for('students')),('fees','Fees','fees',url_for('fees_directory')),('att','Register','att',url_for('module_list',key='attendance'))] %}{% endif %}
+<nav class="pn-tabbar" aria-label="Main pages">{% for key,label,icon,href in tabs %}<a href="{{ href }}"{% if request.path == href.split('?')[0] %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icons[icon]|safe }}</svg><span>{{ label }}</span></a>{% endfor %}<button type="button" data-pn-open aria-label="Open menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button></nav>

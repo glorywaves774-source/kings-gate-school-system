@@ -49,7 +49,7 @@ def test_plain_admin_cannot_manage_admin_accounts():
     page = ag.get('/users').get_data(as_text=True)
     assert '<option>Super Admin</option>' not in page and '<option>Administrator</option>' not in page
     r = ag.c.post('/users', data={'_csrf': tok, 'full_name': 'x', 'username': 'pa_sneaky', 'password': NEW_PW, 'role': 'Super Admin'}, follow_redirects=True)
-    assert b'Only a Super Admin' in r.data and row('pa_sneaky') is None
+    assert b'cannot create Administrator accounts' in r.data and row('pa_sneaky') is None
     ag.c.post('/users', data={'_csrf': tok, 'full_name': 'x', 'username': 'pa_sneaky2', 'password': NEW_PW, 'role': 'Administrator'})
     assert row('pa_sneaky2') is None
     for target in ('pa_other', 'pa_super'):
