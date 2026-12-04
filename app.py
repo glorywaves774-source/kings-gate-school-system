@@ -59,6 +59,30 @@ ASSIGNABLE_ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Admiss
 STUDENT_ACCESS_ROLES = {'Administrator','Proprietor','Accountant','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher'}
 FINANCE_ROLES = {'Administrator','Accountant','Proprietor','Headteacher'}
 RESIDENCES = ('Day','Boarding')
+BECE_CLASSES = ('basic 9','jhs 3','j.h.s 3')   # the class whose pupils sit the BECE
+
+def is_bece_class(name):
+    return (name or '').strip().lower() in BECE_CLASSES
+
+def _class_name_of(class_id):
+    row=db().execute('SELECT name FROM classes WHERE id=?',(int(class_id),)).fetchone() if str(class_id or '').isdigit() else None
+    return row['name'] if row else ''
+
+def clean_waec_index(value, class_name, status, student_id=None, conn=None, existing=None, check_clash=True):
+    """Validate a BECE index number. Returns (index or None, error or None).
+    WAEC numbers have 12 digits since 2019 (7 school + 3 candidate + 2 exam year); older ones have 10."""
+    v=re.sub(r'[\s-]','',value or '')
+    if not v: return None,None
+    if v==(existing or '') : return v,None             # a number already on record stays, wherever the pupil moves
+    if not is_bece_class(class_name) and status!='Graduated':
+        return None,'A BECE index number can only be recorded for Basic 9 pupils (or pupils who have graduated).'
+    if not v.isdigit() or len(v) not in (10,12):
+        return None,'A BECE index number must be 12 digits (10 digits for candidates before 2019).'
+    if len(v)==12 and not (0 <= int(v[-2:]) <= (date.today().year+1)%100):
+        return None,'The last two digits of the BECE index number must be the examination year.'
+    clash=check_clash and (conn or db()).execute('SELECT admission_no FROM students WHERE waec_index=? AND id<>?',(v,student_id or 0)).fetchone()
+    if clash: return None,f"That BECE index number is already recorded for pupil {clash['admission_no']}."
+    return v,None
 MANAGE_ROLES = {'Administrator','Headteacher','Admissions Officer'}
 VIEW_ALL_ROLES = {'Administrator','Proprietor','Accountant','Headteacher'}
 
@@ -242,6 +266,9 @@ def init_db():
         conn.execute('ALTER TABLE students ADD COLUMN photo_path TEXT')
     if 'residence' not in student_cols:  # 'Day' or 'Boarding'; empty until the school records it
         conn.execute('ALTER TABLE students ADD COLUMN residence TEXT')
+    if 'waec_index' not in student_cols:  # WAEC BECE index number, for Basic 9 candidates
+        conn.execute('ALTER TABLE students ADD COLUMN waec_index TEXT')
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_waec_index ON students(waec_index) WHERE waec_index IS NOT NULL AND waec_index<>''")
     user_cols={r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()}
     if 'must_change_password' not in user_cols:
         conn.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
@@ -611,7 +638,7 @@ def students():
     conn=db(); q=request.args.get('q','').strip(); selected_student=request.args.get('student_id',''); class_id=request.args.get('class_id',''); status=request.args.get('status',''); gender=request.args.get('gender','')
     sql='SELECT s.*, c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE 1=1'; args=[]
     if selected_student.isdigit(): sql += ' AND s.id=?'; args.append(int(selected_student))
-    if q: sql += ' AND (s.first_name||\' \'||s.last_name LIKE ? OR s.admission_no LIKE ? OR s.guardian_phone LIKE ?)'; args += [f'%{q}%']*3
+    if q: sql += ' AND (s.first_name||\' \'||s.last_name LIKE ? OR s.admission_no LIKE ? OR s.guardian_phone LIKE ? OR s.waec_index LIKE ?)'; args += [f'%{q}%']*4
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
@@ -650,6 +677,8 @@ def student_new():
             flash('A possible duplicate student exists with the same name, date of birth and guardian phone. Review the directory before registering again.','error')
         elif conn.execute('SELECT 1 FROM students WHERE admission_no=?',(adm,)).fetchone():
             flash('That admission number already exists. Please use a unique number.','error')
+        elif clean_waec_index(f.get('waec_index'),_class_name_of(f.get('class_id')),f.get('status','Active'))[1]:
+            flash(clean_waec_index(f.get('waec_index'),_class_name_of(f.get('class_id')),f.get('status','Active'))[1],'error')
         else:
             class_id=int(f['class_id']) if f.get('class_id','').isdigit() else None
             try: photo_path=_save_passport_photo(request.files.get('passport_photo'),'students')
@@ -659,10 +688,44 @@ def student_new():
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),f.get('status','Active'),f.get('notes','').strip(),photo_path))
             sid=cur.lastrowid
             conn.execute('UPDATE students SET residence=? WHERE id=?',(f.get('residence') or None,sid))
+            waec=clean_waec_index(f.get('waec_index'),_class_name_of(f.get('class_id')),f.get('status','Active'))[0]
+            if waec: conn.execute('UPDATE students SET waec_index=? WHERE id=?',(waec,sid))
             cls=conn.execute('SELECT name FROM classes WHERE id=?',(class_id,)).fetchone()
             conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(sid,cls['name'] if cls else '',date.today().year,'Current',f.get('status','Active')))
             conn.commit(); audit('create','student',sid,adm); flash(f'Student record saved. Admission number: {adm}','success'); return redirect(url_for('student_detail', student_id=sid))
     return render_template('student_form.html', student=None, classes=classes, admission_no=make_admission_no(), title='Register student', form=request.form)
+
+@app.route('/students/bece-index', methods=['GET','POST'])
+@roles_required(*sorted(MANAGE_ROLES))
+def students_bece_index():
+    """Enter the WAEC BECE index numbers for the Basic 9 class in one go."""
+    conn=db()
+    bece=[c for c in conn.execute('SELECT id,name FROM classes WHERE active=1 ORDER BY id').fetchall() if is_bece_class(c['name'])]
+    ids=[c['id'] for c in bece]
+    rows=conn.execute(f"SELECT s.id,s.admission_no,s.first_name,s.last_name,s.waec_index,s.status,c.name class_name FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND s.class_id IN {_in(ids) if ids else '(NULL)'} ORDER BY s.last_name,s.first_name",ids).fetchall()
+    if request.method=='POST':
+        errors=[]; changes=[]; seen={}
+        form_ids=[r['id'] for r in rows]
+        for r in rows:
+            raw=request.form.get(f'w_{r["id"]}')
+            if raw is None: continue
+            v,err=clean_waec_index(raw,r['class_name'],r['status'],r['id'],conn,existing=r['waec_index'],check_clash=False)
+            if not err and v:                                   # pupils on this form are checked against each other below
+                other=conn.execute(f"SELECT admission_no FROM students WHERE waec_index=? AND id NOT IN {_in(form_ids)}",[v]+form_ids).fetchone()
+                if other: err=f"that number is already recorded for pupil {other['admission_no']}."
+            if err: errors.append(f"{r['first_name']} {r['last_name']}: {err}"); continue
+            if v and v in seen: errors.append(f"{r['first_name']} {r['last_name']}: the same number is also typed for {seen[v]}."); continue
+            if v: seen[v]=f"{r['first_name']} {r['last_name']}"
+            if (r['waec_index'] or None)!=v: changes.append((v,r['id']))
+        if errors:
+            for e in errors[:10]: flash(e,'error')
+            flash('Nothing was saved. Correct the numbers above and save again.','error')
+            return render_template('students_bece.html',rows=rows,bece=bece,typed=request.form)
+        conn.executemany('UPDATE students SET waec_index=NULL WHERE id=?',[(i,) for _,i in changes])   # clear first so swapped numbers do not clash
+        conn.executemany('UPDATE students SET waec_index=? WHERE id=?',[c for c in changes if c[0]])
+        conn.commit(); audit('update','student',None,f'BECE index numbers updated for {len(changes)} pupil(s)')
+        flash(f'Saved. {len(changes)} pupil{"" if len(changes)==1 else "s"} updated.','success'); return redirect(url_for('students_bece_index'))
+    return render_template('students_bece.html',rows=rows,bece=bece,typed=None)
 
 @app.route('/students/day-boarding', methods=['GET','POST'])
 @roles_required(*sorted(MANAGE_ROLES))
@@ -714,6 +777,8 @@ def student_edit(student_id):
         if not first or not last or not adm or not f.get('admission_date'): flash('Name, admission number, and admission date are required.','error')
         elif f.get('status','Active') not in {'Active','Transferred','Withdrawn','Graduated'} or f.get('gender','') not in {'','Male','Female','Other'} or f.get('residence','') not in ('',)+RESIDENCES: flash('Choose a valid enrolment status, gender and day/boarding status.','error')
         elif conn.execute('SELECT 1 FROM students WHERE admission_no=? AND id<>?',(adm,student_id)).fetchone(): flash('Admission number is already assigned to another student.','error')
+        elif clean_waec_index(f.get('waec_index'),_class_name_of(f.get('class_id')),f.get('status','Active'),student_id,existing=s['waec_index'])[1]:
+            flash(clean_waec_index(f.get('waec_index'),_class_name_of(f.get('class_id')),f.get('status','Active'),student_id,existing=s['waec_index'])[1],'error')
         else:
             class_id=int(f['class_id']) if f.get('class_id','').isdigit() else None
             old_class=conn.execute('SELECT name FROM classes WHERE id=?',(s['class_id'],)).fetchone()
@@ -725,6 +790,8 @@ def student_edit(student_id):
             conn.execute('''UPDATE students SET photo_path=?,admission_no=?,first_name=?,last_name=?,dob=?,gender=?,nationality=?,address=?,admission_date=?,class_id=?,guardian_name=?,guardian_phone=?,guardian_email=?,guardian_occupation=?,guardian_address=?,emergency_name=?,emergency_phone=?,status=?,notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?''',
              (photo_path,adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),status,f.get('notes','').strip(),student_id))
             conn.execute('UPDATE students SET residence=? WHERE id=?',(f.get('residence') or None,student_id))
+            if 'waec_index' in f:
+                conn.execute('UPDATE students SET waec_index=? WHERE id=?',(clean_waec_index(f.get('waec_index'),_class_name_of(f.get('class_id')),status,student_id,existing=s['waec_index'])[0],student_id))
             if (old_class['name'] if old_class else '') != (new_class['name'] if new_class else '') or status != s['status']:
                 conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(student_id,new_class['name'] if new_class else '',date.today().year,'Current',status))
             conn.commit(); audit('update','student',student_id,adm); flash('Student record updated.','success'); return redirect(url_for('student_detail',student_id=student_id))
@@ -1120,7 +1187,7 @@ def export_students_pdf():
     story.append(table); doc.build(story); out.seek(0); audit('export','students',None,f'PDF {len(rows)} records')
     return send_file(out,as_attachment=True,download_name='kings_gate_students.pdf',mimetype='application/pdf')
 
-IMPORT_COLUMNS = ['Admission Number','First Name','Last Name','Admission Date','Date of Birth','Gender','Class','Nationality','Residential Address','Guardian Name','Guardian Phone','Guardian Email','Guardian Occupation','Guardian Address','Emergency Name','Emergency Phone','Status','Day or Boarding']
+IMPORT_COLUMNS = ['Admission Number','First Name','Last Name','Admission Date','Date of Birth','Gender','Class','Nationality','Residential Address','Guardian Name','Guardian Phone','Guardian Email','Guardian Occupation','Guardian Address','Emergency Name','Emergency Phone','Status','Day or Boarding','BECE Index Number']
 
 @app.route('/import', methods=['GET','POST'])
 @roles_required('Administrator','Headteacher','Admissions Officer')
@@ -1144,6 +1211,7 @@ def import_students():
                 cur=conn.execute('''INSERT INTO students(admission_no,first_name,last_name,dob,gender,nationality,address,admission_date,class_id,guardian_name,guardian_phone,guardian_email,guardian_occupation,guardian_address,emergency_name,emergency_phone,status)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(row['admission_no'],row['first_name'],row['last_name'],row['dob'] or None,row['gender'] or None,row['nationality'] or 'Ghanaian',row['address'],row['admission_date'],cls['id'] if cls else None,row['guardian_name'],row['guardian_phone'],row['guardian_email'],row['guardian_occupation'],row['guardian_address'],row['emergency_name'],row['emergency_phone'],row['status']))
                 if row.get('residence'): conn.execute('UPDATE students SET residence=? WHERE id=?',(row['residence'],cur.lastrowid))
+                if row.get('waec'): conn.execute('UPDATE students SET waec_index=? WHERE id=?',(row['waec'],cur.lastrowid))
                 conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(cur.lastrowid,row['class_name'],str(date.today().year),'Current',row['status'])); imported+=1
             conn.execute('DELETE FROM import_batches WHERE token=?',(token,)); conn.commit(); session.pop('student_import_token',None); audit('import','students',None,f'{imported} records imported')
         except Exception:
@@ -1164,7 +1232,7 @@ def import_students():
         if len(raw)>501: raise ValueError('Maximum import size is 500 student rows.')
         def norm(x): return re.sub(r'[^a-z0-9]+','',str(x or '').lower())
         header_map={norm(h):i for i,h in enumerate(raw[0])}
-        aliases={'admissionnumber':['admissionnumber','admissionno'],'firstname':['firstname'],'lastname':['lastname','surname'],'admissiondate':['admissiondate'],'dateofbirth':['dateofbirth','dob'],'gender':['gender'],'class':['class','classname'],'nationality':['nationality'],'address':['residentialaddress','address'],'guardianname':['guardianname'],'guardianphone':['guardianphone'],'guardianemail':['guardianemail'],'guardianoccupation':['guardianoccupation'],'guardianaddress':['guardianaddress'],'emergencyname':['emergencyname'],'emergencyphone':['emergencyphone'],'status':['status','enrolmentstatus'],'residence':['dayorboarding','dayboarding','residence','boarding','boardingstatus']}
+        aliases={'admissionnumber':['admissionnumber','admissionno'],'firstname':['firstname'],'lastname':['lastname','surname'],'admissiondate':['admissiondate'],'dateofbirth':['dateofbirth','dob'],'gender':['gender'],'class':['class','classname'],'nationality':['nationality'],'address':['residentialaddress','address'],'guardianname':['guardianname'],'guardianphone':['guardianphone'],'guardianemail':['guardianemail'],'guardianoccupation':['guardianoccupation'],'guardianaddress':['guardianaddress'],'emergencyname':['emergencyname'],'emergencyphone':['emergencyphone'],'status':['status','enrolmentstatus'],'residence':['dayorboarding','dayboarding','residence','boarding','boardingstatus'],'waec':['beceindexnumber','beceindex','waecindexnumber','waecindex','indexnumber']}
         mapped={k:next((header_map[a] for a in opts if a in header_map),None) for k,opts in aliases.items()}
         for required in ('firstname','lastname','admissiondate'):
             if mapped[required] is None: raise ValueError('Required columns are First Name, Last Name and Admission Date. Use the downloadable template.')
@@ -1198,8 +1266,11 @@ def import_students():
             if cls and cls not in known_classes: errors.append(f'Row {line}: unknown class {cls}.'); continue
             status=val(cells,'status') or 'Active'
             if status not in {'Active','Transferred','Withdrawn','Graduated'}: errors.append(f'Row {line}: invalid status.'); continue
+            waec,werr=clean_waec_index(val(cells,'waec'),cls,status)
+            if werr: errors.append(f'Row {line}: {werr}'); continue
+            if waec and any(r.get('waec')==waec for r in valid): errors.append(f'Row {line}: BECE index number {waec} appears twice in the file.'); continue
             if adm in seen or db().execute('SELECT 1 FROM students WHERE admission_no=?',(adm,)).fetchone(): errors.append(f'Row {line}: duplicate admission number {adm}.'); continue
-            seen.add(adm); valid.append({'residence':residence,'admission_no':adm[:80],'first_name':first[:100],'last_name':last[:100],'admission_date':adm_date,'dob':dob,'gender':gender,'class_name':cls,'nationality':val(cells,'nationality') or 'Ghanaian','address':val(cells,'address')[:500],'guardian_name':val(cells,'guardianname')[:150],'guardian_phone':val(cells,'guardianphone')[:50],'guardian_email':val(cells,'guardianemail')[:150],'guardian_occupation':val(cells,'guardianoccupation')[:150],'guardian_address':val(cells,'guardianaddress')[:500],'emergency_name':val(cells,'emergencyname')[:150],'emergency_phone':val(cells,'emergencyphone')[:50],'status':status})
+            seen.add(adm); valid.append({'residence':residence,'waec':waec,'admission_no':adm[:80],'first_name':first[:100],'last_name':last[:100],'admission_date':adm_date,'dob':dob,'gender':gender,'class_name':cls,'nationality':val(cells,'nationality') or 'Ghanaian','address':val(cells,'address')[:500],'guardian_name':val(cells,'guardianname')[:150],'guardian_phone':val(cells,'guardianphone')[:50],'guardian_email':val(cells,'guardianemail')[:150],'guardian_occupation':val(cells,'guardianoccupation')[:150],'guardian_address':val(cells,'guardianaddress')[:500],'emergency_name':val(cells,'emergencyname')[:150],'emergency_phone':val(cells,'emergencyphone')[:50],'status':status})
         token=secrets.token_urlsafe(24); conn=db()
         conn.execute('DELETE FROM import_batches WHERE created_at<?',(time.time()-1800,))
         conn.execute('INSERT INTO import_batches(token,user_id,rows_json,errors_json,created_at) VALUES(?,?,?,?,?)',(token,current_user()['id'],json.dumps(valid),json.dumps(errors),time.time())); conn.commit()
@@ -2319,7 +2390,7 @@ def _student_card(s):
         except ValueError: dob=s['dob']
     return {'kind':'Student','name':f"{s['first_name']} {s['last_name']}",'number':s['admission_no'],'photo':s['photo_path'],
             'lines':[('Class',(s['class_name'] or 'Not assigned')+(f' · {stream}' if stream else '')),('Date of birth',dob or '—'),('Gender',s['gender'] or '—'),
-                     ('Day / boarding',(s['residence']+' student') if s['residence'] else '—')],
+                     ('Day / boarding',(s['residence']+' student') if s['residence'] else '—')]+([('BECE index',s['waec_index'])] if s['waec_index'] else []),
             'back':[('Parent / guardian',s['guardian_name'] or '—'),('Guardian phone',s['guardian_phone'] or '—'),('Emergency contact',' '.join(x for x in (s['emergency_name'] or '',s['emergency_phone'] or '') if x) or '—'),
                     ('Admitted',_card_date(s['admission_date']))],
             'stripe':colour or '#50106e','ink':_ink_on(colour or '#50106e'),'issued':issued,'expires':expires}
