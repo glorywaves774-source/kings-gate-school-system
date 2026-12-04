@@ -630,6 +630,41 @@ def classes():
         return redirect(url_for('classes'))
     rows=conn.execute('SELECT c.*,COUNT(s.id) student_count FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status=\'Active\' GROUP BY c.id ORDER BY c.id').fetchall()
     return render_template('classes.html', classes=rows)
+@app.route('/classes/<int:class_id>/edit', methods=['POST'])
+@roles_required('Administrator','Headteacher')
+def class_edit(class_id):
+    conn=db(); c=conn.execute('SELECT * FROM classes WHERE id=?',(class_id,)).fetchone()
+    if not c: abort(404)
+    name=request.form.get('name','').strip(); stream=request.form.get('stream','').strip()
+    if not name:
+        flash('Enter a class name.','error')
+    elif name!=c['name'] and (conn.execute('SELECT 1 FROM students WHERE class_id=?',(class_id,)).fetchone()
+                              or conn.execute('SELECT 1 FROM users WHERE assigned_class=?',(c['name'],)).fetchone()):
+        flash('This class has students or an assigned teacher, so it cannot be renamed. You can still change its stream.','error')
+    else:
+        try:
+            conn.execute('UPDATE classes SET name=?,stream=? WHERE id=?',(name,stream,class_id)); conn.commit()
+            audit('update','class',class_id,f"{c['name']} -> {name}"); flash('Class updated.','success')
+        except sqlite3.IntegrityError:
+            conn.rollback(); flash('A class with this name already exists.','error')
+    return redirect(url_for('classes'))
+
+
+@app.route('/classes/<int:class_id>/delete', methods=['POST'])
+@roles_required('Administrator','Headteacher')
+def class_delete(class_id):
+    conn=db(); c=conn.execute('SELECT * FROM classes WHERE id=?',(class_id,)).fetchone()
+    if not c: abort(404)
+    if not request.form.get('confirm'):
+        flash('Tick the box to confirm the deletion.','error')
+    else:
+        n=conn.execute('SELECT COUNT(*) FROM students WHERE class_id=?',(class_id,)).fetchone()[0]
+        if n:
+            flash(f"Cannot delete {c['name']}: it has {n} student record(s) (any status).",'error')
+        else:
+            conn.execute('DELETE FROM classes WHERE id=?',(class_id,)); conn.commit()
+            audit('delete','class',class_id,c['name']); flash(f"{c['name']} deleted.",'success')
+    return redirect(url_for('classes'))
 
 def _open_invoices(conn,student_id):
     """Invoices for a student with their remaining balance, for the payment form."""
