@@ -80,6 +80,14 @@ def close_db(_=None):
 # Primary 1-6 became Basic 1-6 and JHS 1-3 became Basic 7-9 (December 2026).
 CLASS_RENAMES={**{f'Primary {i}':f'Basic {i}' for i in range(1,7)},**{f'JHS {i}':f'Basic {i+6}' for i in range(1,4)}}
 
+# Gemstone stream colours for each class, used on the dashboard's class chart. Old names are kept as aliases.
+_GEMS=[('Nursery','Pearl','#F0EAD6'),('Kindergarten 1','Agate','#A0522D'),('Kindergarten 2','Topaz','#FFC87C'),
+       ('Basic 1','Jasper','#D73B3E'),('Basic 2','Onyx','#353839'),('Basic 3','Beryl','#6FD1C1'),('Basic 4','Amethyst','#9966CC'),
+       ('Basic 5','Emerald','#50C878'),('Basic 6','Sapphire','#0F52BA'),('Basic 7','Chrysolite','#B8D430'),('Basic 8','Ruby','#E0115F'),
+       ('Basic 9','Diamond','#B9F2FF')]
+CLASS_GEMS={name.lower():(stream,colour) for name,stream,colour in _GEMS}
+CLASS_GEMS.update({old.lower():CLASS_GEMS[new.lower()] for old,new in CLASS_RENAMES.items()})
+
 def _rename_classes(conn):
     """Rename old class names everywhere they are stored. Safe to run on every start: it only acts while old names remain."""
     old=[r[0] for r in conn.execute('SELECT name FROM classes WHERE name IN (%s)' % ','.join('?'*len(CLASS_RENAMES)),list(CLASS_RENAMES)).fetchall()]
@@ -465,6 +473,8 @@ def dashboard():
     class_rows = [dict(r) for r in conn.execute(
         "SELECT c.id, c.name, COUNT(s.id) n FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status='Active' "
         "WHERE c.active=1" + (f' AND c.name IN {_in(scope)}' if scoped else '') + " GROUP BY c.id ORDER BY c.id", scope_args)]
+    for r in class_rows:
+        r['stream'], r['colour'] = CLASS_GEMS.get((r['name'] or '').strip().lower(), ('', ''))
     unassigned = 0 if scoped else max(0, active - sum(r['n'] for r in class_rows))
     if unassigned:
         class_rows.append({'id': None, 'name': 'Unassigned', 'n': unassigned})
