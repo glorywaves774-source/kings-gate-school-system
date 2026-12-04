@@ -1,0 +1,20 @@
+{% extends 'base.html' %}{% block title %}Computer laboratory · Kings Gate International School{% endblock %}{% block page_heading %}Computer laboratory{% endblock %}{% block content %}
+<div class="welcome-row"><div><h2>Computer laboratory</h2><p class="muted">The lab's computers and how classes use them. Figures update each time this page opens.</p></div>
+<div class="actions"><a class="btn primary" href="{{ url_for('module_new',key='lab-sessions') }}">＋ Record a lab session</a><a class="btn secondary" href="{{ url_for('module_new',key='lab-computers') }}">＋ Add a computer</a></div></div>
+<div class="stat-grid lab-grid">
+  <a class="stat-card tile t-indigo" href="{{ url_for('module_list',key='lab-computers') }}"><span class="stat-icon">🖥</span><span class="stat-label">Computers in use</span><strong>{{ in_use }}</strong><small>{{ total }} recorded in total{% if counts.Retired %} · {{ counts.Retired }} retired{% endif %}</small></a>
+  <div class="stat-card tile t-green"><span class="stat-icon">✓</span><span class="stat-label">Working</span><strong>{{ counts.Working }}</strong><small>{{ '%.0f'|format(counts.Working / in_use * 100) if in_use else 0 }}% of computers in use</small></div>
+  <div class="stat-card tile t-red"><span class="stat-icon">!</span><span class="stat-label">Need attention</span><strong>{{ counts['Needs attention'] + counts.Faulty + counts['Under repair'] }}</strong><small>{{ counts.Faulty }} faulty · {{ counts['Under repair'] }} under repair</small></div>
+  <a class="stat-card tile t-teal" href="{{ url_for('module_list',key='lab-sessions') }}"><span class="stat-icon">◷</span><span class="stat-label">Lab sessions, {{ month_label }}</span><strong>{{ sessions_month }}</strong><small>{{ pupils_month }} pupil visits this month</small></a>
+</div>
+<div class="dashboard-grid even">
+  <div class="panel table-panel"><div class="panel-head"><div><h3>Computers needing attention</h3><p class="muted">Needs attention, faulty or under repair</p></div><a class="text-link" href="{{ url_for('module_list',key='lab-computers') }}">All computers →</a></div>
+    <div class="table-wrap"><table><thead><tr><th>Asset</th><th>Seat</th><th>Condition</th><th>Notes</th></tr></thead><tbody>
+    {% for d in attention %}<tr><td><a class="text-link" href="{{ url_for('module_edit',key='lab-computers',record_id=d.id) }}">{{ d.payload.asset_tag }}{% if d.payload.computer_name %} · {{ d.payload.computer_name }}{% endif %}</a></td><td>{{ d.payload.seat or '—' }}</td><td><span class="status-badge {{ 'withdrawn' if d.payload.condition == 'Faulty' else 'transferred' }}">{{ d.payload.condition }}</span></td><td>{{ d.payload.notes or '—' }}</td></tr>
+    {% else %}<tr><td colspan="4" class="empty">Every computer is working.</td></tr>{% endfor %}</tbody></table></div></div>
+  <div class="panel table-panel"><div class="panel-head"><div><h3>Recent lab sessions</h3><p class="muted">Latest class visits{% if by_class %} · this month: {% for c,n in by_class %}{{ c }} {{ n }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}</p></div><a class="text-link" href="{{ url_for('module_list',key='lab-sessions') }}">All sessions →</a></div>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Class</th><th>Topic</th><th>Teacher</th><th>Pupils</th></tr></thead><tbody>
+    {% for r in recent %}<tr><td>{{ r.payload.event_date }}{% if r.payload.start_time %} <small class="table-sub">{{ r.payload.start_time }}{% if r.payload.end_time %}–{{ r.payload.end_time }}{% endif %}</small>{% endif %}</td><td>{{ r.payload.class_name }}</td><td>{{ r.payload.topic }}{% if r.payload.issues %} <small class="table-sub">⚠ {{ r.payload.issues }}</small>{% endif %}</td><td>{{ r.payload.teacher_name }}</td><td>{{ r.payload.pupils_present|int if r.payload.pupils_present not in (None,'') else '—' }}</td></tr>
+    {% else %}<tr><td colspan="5" class="empty">No lab sessions recorded yet.</td></tr>{% endfor %}</tbody></table></div></div>
+</div>
+{% endblock %}
