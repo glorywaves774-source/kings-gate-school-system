@@ -20,7 +20,7 @@ def fee_exists(fid):
 
 
 def test_super_admin_deletes_wrong_payment():
-    sid = add_student('FDX1', 'Kofi', 'Wrong', 'Primary 1')
+    sid = add_student('FDX1', 'Kofi', 'Wrong', 'Basic 1')
     with A.app.app_context():
         sid = A.db().execute("SELECT id FROM students WHERE admission_no='FDX1'").fetchone()['id']
     fid = add_fee('RFD-0001', sid, 1500)

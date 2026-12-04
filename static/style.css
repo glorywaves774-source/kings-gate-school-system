@@ -214,3 +214,68 @@ th,td{padding-left:12px;padding-right:12px}
 .status-pie{width:150px;height:150px;border-radius:50%;box-shadow:0 0 0 4px #fff,0 3px 14px #211a2d14}
 .status-pie.empty-pie{background:#eeeaf2}
 @media print{.status-pie{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+
+/* ---- Pupil's report sheet: matches the school's printed A4 sheet ---- */
+.sheet-controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.sheet-period{display:flex;align-items:center}
+.sheet-period label{display:flex;align-items:center;gap:8px;font-size:13px}
+.report-sheet{background:#fff;color:#000;width:210mm;max-width:100%;height:297mm;margin:0 auto 24px;padding:10mm 10mm;box-shadow:0 3px 14px #211a2d14;
+  font-family:"Times New Roman",Times,serif;font-size:15px;line-height:1.3;position:relative;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden}
+.report-sheet::before{content:"";position:absolute;inset:8mm;border:5px double #000;border-top-width:6px;border-bottom-width:6px;pointer-events:none}
+.report-sheet>*{position:relative;margin-left:6mm;margin-right:6mm}
+.rs-head{text-align:center;padding-top:7mm}
+.rs-head h1{font:700 17px Arial,Helvetica,sans-serif;text-decoration:underline;margin:0 0 3px;color:#000}
+.rs-head p{margin:0;font-size:14.5px}
+.rs-head .rs-tel{text-decoration:underline}
+.rs-head .rs-level{font-weight:700}
+.rs-crest{width:118px;height:118px;display:block;margin:6px auto 10px}
+.rs-note{background:#cfcfcf;font:700 15px Arial,Helvetica,sans-serif;padding:6px 12px;margin-top:4px;margin-bottom:12px;width:80%;line-height:1.75;box-sizing:border-box}
+.rs-fields{display:grid;gap:8px;margin-top:6px}
+.rs-line{display:flex;align-items:flex-end;font-size:14.5px;white-space:nowrap}
+.rs-line>span{flex:0 0 auto}
+.rs-line>i{font-style:normal;flex:1 1 60px;border-bottom:1.5px dotted #000;min-width:40px;margin:0 2px;padding:0 6px;height:18px;line-height:18px;overflow:hidden;text-overflow:ellipsis}
+.rs-line>i.grow{flex:3 1 120px}
+.rs-line>i.w-date{flex:0 0 190px}
+.rs-line b{font:700 14px Arial,Helvetica,sans-serif}
+.rs-table{width:auto;border-collapse:collapse;margin-top:8px;table-layout:fixed}
+.rs-table th,.rs-table td{border:1.2px solid #000;padding:4px 6px;text-align:left;vertical-align:top;font-size:13.5px;font-weight:400;color:#000;background:#fff;white-space:normal;text-transform:none;letter-spacing:0;line-height:1.2}
+.rs-table th{height:48px}
+.rs-table th b{font-weight:700}
+.rs-table td{height:34px;vertical-align:middle}
+.rs-table td:not(:first-child){text-align:center}
+.rs-table .rs-grey{background:#c8c8c8}
+.rs-table col.c-subj{width:19%}
+.rs-bottom{display:flex;gap:18px;align-items:flex-start;margin-top:16px}
+.rs-left{flex:1;display:grid;gap:6px}
+.rs-req-title,.rs-req{margin:0;font-size:14.5px}
+.rs-stamp{flex:0 0 150px;height:70px;border:2px solid #000;border-radius:12px;margin-top:60px;display:flex;align-items:center;justify-content:center}
+.rs-stamp i{display:block;width:76px;border-bottom:1.5px dotted #000;margin-top:8px}
+.rs-acc{font:700 15px "Times New Roman",Times,serif;text-align:center;margin:12px 0 2px}
+@media(max-width:900px){.report-sheet{height:auto;padding:16px}.report-sheet::before{inset:6px}.rs-line{white-space:normal;flex-wrap:wrap}}
+@media print{
+  @page{size:A4;margin:0}
+  .sheet-controls{display:none!important}
+  .report-sheet{width:210mm;height:297mm;margin:0;box-shadow:none;break-after:page;page-break-after:always;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .report-sheet:last-of-type{break-after:auto;page-break-after:auto}
+}
+/* Sheets with many subjects (Nursery, Upper Primary, JHS) use tighter rows, like the printed versions */
+.rs-compact .rs-crest{width:96px;height:96px;margin:4px auto 6px}
+.rs-compact .rs-head{padding-top:5mm}
+.rs-compact .rs-fields{gap:5px}
+.rs-compact .rs-table th{height:40px}
+.rs-compact .rs-table td{height:24px;padding:2px 6px;font-size:13px}
+.rs-compact .rs-bottom{margin-top:10px}
+.rs-compact .rs-left{gap:3px}
+.rs-compact .rs-stamp{margin-top:40px}
+.rs-compact .rs-acc{margin-top:6px}
+.rs-tight{font-size:13.5px}
+.rs-tight .rs-head p,.rs-tight .rs-line,.rs-tight .rs-req,.rs-tight .rs-req-title{font-size:13px}
+.rs-tight .rs-table td{height:20px;font-size:12px;padding:1px 5px}
+.rs-tight .rs-crest{width:80px;height:80px}
+.rs-compact .rs-note{margin-bottom:8px;line-height:1.5;padding:4px 12px}
+.rs-compact .rs-req,.rs-compact .rs-req-title{line-height:1.25}
+.rs-compact .rs-left{gap:2px}
+.rs-compact .rs-table col.c-subj{width:22%}
+.stat-card.t-red{background:linear-gradient(135deg,#8a1c2e,#a8293f)}
+.stat-grid.fee-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:760px){.stat-grid.fee-tiles{grid-template-columns:1fr}}

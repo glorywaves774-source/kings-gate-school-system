@@ -162,14 +162,14 @@ document.addEventListener('change', function (e) {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
 
-/* User form: a new Subject Teacher defaults to all three JHS classes. */
+/* User form: a new Subject Teacher defaults to all three JHS classes (Basic 7-9). */
 (function () {
   function init() {
     var role = document.querySelector('select[name=role]'), cls = document.querySelector('select[name=assigned_class]');
     if (!role || !cls) return;
     role.addEventListener('change', function () {
       if (role.value === 'Subject Teacher' && !cls.value) {
-        for (var i = 0; i < cls.options.length; i++) { if (cls.options[i].value === 'ST:JHS 1,JHS 2,JHS 3') { cls.selectedIndex = i; break; } }
+        for (var i = 0; i < cls.options.length; i++) { if (cls.options[i].value === 'ST:Basic 7,Basic 8,Basic 9') { cls.selectedIndex = i; break; } }
       }
     });
   }

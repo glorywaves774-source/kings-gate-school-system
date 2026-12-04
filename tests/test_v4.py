@@ -68,7 +68,7 @@ def test_off_by_default_and_status_hides_secrets(monkeypatch):
 
 def test_roles_for_new_pages(monkeypatch):
     configure(monkeypatch)
-    add_user('v4_teacher', 'Class Teacher', 'JHS 1'); t = Agent('v4_teacher')
+    add_user('v4_teacher', 'Class Teacher', 'Basic 7'); t = Agent('v4_teacher')
     for p in ('/communications', '/communications/log', '/admin/integrations', '/fees/mobile-money'): assert t.get(p).status_code == 403, p
     add_user('v4_acc', 'Accountant'); ac = Agent('v4_acc')
     assert ac.get('/fees/mobile-money').status_code == 200 and ac.get('/communications').status_code == 403
@@ -80,13 +80,13 @@ def test_send_sms_to_class_dedupes_parents(monkeypatch):
     with A.app.app_context():
         c = A.db()
         for n, (adm, f) in enumerate((('V4-001', 'Ama'), ('V4-002', 'Kofi'))):
-            add_student(adm, f, 'Mensah', 'JHS 2')
+            add_student(adm, f, 'Mensah', 'Basic 8')
         c.execute("UPDATE students SET guardian_phone='0244777888' WHERE admission_no IN ('V4-001','V4-002')"); c.commit()
-    r = a.post('/communications', {'audience': 'class', 'class_name': 'JHS 2', 'channel': 'sms', 'message': 'Hello {guardian}, {student} in {class}.', 'action': 'preview'})
+    r = a.post('/communications', {'audience': 'class', 'class_name': 'Basic 8', 'channel': 'sms', 'message': 'Hello {guardian}, {student} in {class}.', 'action': 'preview'})
     assert b'with a valid phone' in r.data
-    r = a.post('/communications', {'audience': 'class', 'class_name': 'JHS 2', 'channel': 'sms', 'message': 'Hello {guardian}, {student} in {class}.', 'action': 'send'})
+    r = a.post('/communications', {'audience': 'class', 'class_name': 'Basic 8', 'channel': 'sms', 'message': 'Hello {guardian}, {student} in {class}.', 'action': 'send'})
     assert not SENT  # not confirmed
-    r = a.post('/communications', {'audience': 'class', 'class_name': 'JHS 2', 'channel': 'sms', 'message': 'Hello {guardian}, {student} in {class}.', 'action': 'send', 'confirm': 'yes'})
+    r = a.post('/communications', {'audience': 'class', 'class_name': 'Basic 8', 'channel': 'sms', 'message': 'Hello {guardian}, {student} in {class}.', 'action': 'send', 'confirm': 'yes'})
     assert SENT and SENT[0][1].endswith('/sms/send') and SENT[0][2]['api-key'] == 'ark-secret'
     mine = [b for b in SENT if '233244777888' in b[3]['recipients']]
     assert len(mine) == 1 and mine[0][3]['recipients'].count('233244777888') == 1 and 'Ama Mensah and Kofi Mensah' in mine[0][3]['message']
@@ -99,7 +99,7 @@ def test_send_email_and_failure_logged(monkeypatch):
     monkeypatch.setattr(INT.smtplib, 'SMTP', FakeSMTP); FakeSMTP.sent.clear()
     a = admin()
     with A.app.app_context():
-        add_student('V4-010', 'Esi', 'Boateng', 'JHS 3'); c = A.db()
+        add_student('V4-010', 'Esi', 'Boateng', 'Basic 9'); c = A.db()
         c.execute("UPDATE students SET guardian_email='parent@example.org' WHERE admission_no='V4-010'"); c.commit()
     sid10 = None
     with A.app.app_context(): sid10 = A.db().execute("SELECT id FROM students WHERE admission_no='V4-010'").fetchone()['id']
@@ -123,7 +123,7 @@ def test_blocked_when_channel_not_configured(monkeypatch):
 def test_receipt_sms_does_not_block_payment(monkeypatch):
     configure(monkeypatch)
     a = admin()
-    sid = add_student('V4-020', 'Yaw', 'Asare', 'JHS 1')
+    sid = add_student('V4-020', 'Yaw', 'Asare', 'Basic 7')
     r = a.post(f'/fees/new/{sid}', {'amount': '50', 'payment_date': TODAY.isoformat(), 'payment_method': 'Cash', 'purpose': 'Tuition', 'sms_receipt': 'yes'})
     assert r.status_code == 302 and SENT and 'Receipt' in SENT[-1][3]['message']
     def boom(*a, **k): raise INT.IntegrationError('down')
@@ -154,7 +154,7 @@ def parent_for(sid, name):
 
 def test_momo_full_flow_webhook_idempotent(monkeypatch):
     configure(monkeypatch)
-    sid = add_student('V4-030', 'Abena', 'Owusu', 'JHS 1'); inv = make_invoice(sid, 200)
+    sid = add_student('V4-030', 'Abena', 'Owusu', 'Basic 7'); inv = make_invoice(sid, 200)
     p = parent_for(sid, 'v4_parent1')
     r = p.post('/portal/pay', {'student_id': sid, 'invoice_no': inv, 'amount': '80', 'phone': '0244123456'}, follow_redirects=True)
     assert b'Approve on your phone' in r.data
@@ -179,7 +179,7 @@ def test_momo_full_flow_webhook_idempotent(monkeypatch):
 
 def test_momo_amount_mismatch_not_recorded(monkeypatch):
     configure(monkeypatch)
-    sid = add_student('V4-040', 'Kojo', 'Ntim', 'JHS 1'); inv = make_invoice(sid, 100)
+    sid = add_student('V4-040', 'Kojo', 'Ntim', 'Basic 7'); inv = make_invoice(sid, 100)
     p = parent_for(sid, 'v4_parent2')
     p.post('/portal/pay', {'student_id': sid, 'invoice_no': inv, 'amount': '60', 'phone': '0551234567'})
     ref = [s for s in SENT if s[1].endswith('/charge')][-1][3]['reference']
@@ -193,7 +193,7 @@ def test_momo_amount_mismatch_not_recorded(monkeypatch):
 
 def test_momo_check_status_verifies_with_provider(monkeypatch):
     state = configure(monkeypatch)
-    sid = add_student('V4-050', 'Efua', 'Tetteh', 'JHS 2'); inv = make_invoice(sid, 150)
+    sid = add_student('V4-050', 'Efua', 'Tetteh', 'Basic 8'); inv = make_invoice(sid, 150)
     p = parent_for(sid, 'v4_parent3')
     p.post('/portal/pay', {'student_id': sid, 'invoice_no': inv, 'amount': '150', 'phone': '0201234567'})
     with A.app.app_context(): mid = A.db().execute('SELECT id FROM momo_payments WHERE student_id=?', (sid,)).fetchone()['id']
@@ -205,7 +205,7 @@ def test_momo_check_status_verifies_with_provider(monkeypatch):
 
 def test_momo_guards(monkeypatch):
     configure(monkeypatch)
-    s1 = add_student('V4-060', 'A', 'One', 'JHS 1'); s2 = add_student('V4-061', 'B', 'Two', 'JHS 1')
+    s1 = add_student('V4-060', 'A', 'One', 'Basic 7'); s2 = add_student('V4-061', 'B', 'Two', 'Basic 7')
     inv2 = make_invoice(s2, 100); inv1 = make_invoice(s1, 100)
     p = parent_for(s1, 'v4_parent4')
     assert p.post('/portal/pay', {'student_id': s2, 'invoice_no': inv2, 'amount': '10', 'phone': '0244123456'}).status_code == 403
@@ -215,13 +215,13 @@ def test_momo_guards(monkeypatch):
         assert msg in p.post('/portal/pay', d, follow_redirects=True).data
     assert not [s for s in SENT if s[1].endswith('/charge')]
     # a teacher cannot use the portal pay route
-    add_user('v4_t2', 'Class Teacher', 'JHS 1')
+    add_user('v4_t2', 'Class Teacher', 'Basic 7')
     assert Agent('v4_t2').post('/portal/pay', {'student_id': s1}).status_code == 403
 
 
 def test_absence_sms_respects_class_scope(monkeypatch):
     configure(monkeypatch)
-    s = add_student('V4-070', 'Z', 'Zed', 'JHS 3')
-    add_user('v4_t3', 'Class Teacher', 'JHS 1'); t = Agent('v4_t3')
+    s = add_student('V4-070', 'Z', 'Zed', 'Basic 9')
+    add_user('v4_t3', 'Class Teacher', 'Basic 7'); t = Agent('v4_t3')
     assert t.post(f'/reports/absence-alerts/{s}/sms', {}).status_code == 403
     assert admin().post(f'/reports/absence-alerts/{s}/sms', {'last': TODAY.isoformat()}).status_code == 302 and SENT

@@ -22,10 +22,10 @@ def test_edit_details_role_class_and_password_reset():
     add_user('ua_boss', 'Administrator'); add_user('ua_t1', 'Teacher')
     ag = Agent('ua_boss'); tok = ag.token(); i = uid('ua_t1')
     page = ag.get(f'/users/{i}/edit'); assert page.status_code == 200 and b'Delete this account' in page.data
-    r = ag.c.post(f'/users/{i}/edit', data={'_csrf': tok, 'full_name': 'Ama Mensah', 'username': 'ua_t1_new', 'role': 'Subject Teacher', 'assigned_class': 'ST:JHS 1,JHS 2', 'password': 'BrandNewTemp2026!'})
+    r = ag.c.post(f'/users/{i}/edit', data={'_csrf': tok, 'full_name': 'Ama Mensah', 'username': 'ua_t1_new', 'role': 'Subject Teacher', 'assigned_class': 'ST:Basic 7,Basic 8', 'password': 'BrandNewTemp2026!'})
     assert r.status_code == 302
     u = row('ua_t1_new')
-    assert u['full_name'] == 'Ama Mensah' and u['role'] == 'Subject Teacher' and u['assigned_class'] == 'ST:JHS 1,JHS 2' and u['must_change_password'] == 1
+    assert u['full_name'] == 'Ama Mensah' and u['role'] == 'Subject Teacher' and u['assigned_class'] == 'ST:Basic 7,Basic 8' and u['must_change_password'] == 1
     assert Agent.__init__ and A.app.test_client().post('/login', data={'username': 'ua_t1_new', 'password': 'BrandNewTemp2026!'}).status_code == 302
     # blank password keeps it; duplicate username refused
     r = ag.c.post(f'/users/{i}/edit', data={'_csrf': tok, 'full_name': 'Ama Mensah', 'username': 'ua_boss', 'role': 'Teacher'}, follow_redirects=True)

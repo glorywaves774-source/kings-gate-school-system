@@ -11,19 +11,14 @@
   <div class="stat-card tile t-orange"><span class="stat-icon blue-bg">＋</span><span class="stat-label">Admissions this month</span><strong>{{ new_this_month }}</strong><small>By admission date, up to today</small></div>
 </div>
 
-<div class="stat-grid" style="grid-template-columns:repeat({{ 2 if show_fees else 1 }},minmax(0,1fr))">
+<div class="stat-grid" style="grid-template-columns:repeat({{ 3 if show_fees else 1 }},minmax(0,1fr))">
   <div class="stat-card tile t-teal">
 <span class="stat-icon green">✓</span>
 <span class="stat-label">Attendance marked today</span>
 <strong>{{ attendance_today }}</strong>
 <small>{% if attendance_today %}{{ present_today }} present or late{% else %}Not yet marked today{% endif %}</small>
 </div>
-  {% if show_fees %}<div class="stat-card tile t-gold">
-<span class="stat-icon gold-bg">₵</span>
-<span class="stat-label">Fees collected</span>
-<strong>GH₵ {{ '%.2f'|format(fees_month) }}</strong>
-<small>This month, to date</small>
-</div>{% endif %}
+  {% if show_fees %}{% include '_fee_tiles.html' %}{% endif %}
 </div>
 
 <div class="dashboard-grid">

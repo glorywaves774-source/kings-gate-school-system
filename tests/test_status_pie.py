@@ -8,7 +8,7 @@ from test_v3 import A, PW, setup_module, teardown_module, add_user, add_student,
 
 def test_status_pie_renders():
     add_user('pie_admin', 'Administrator')
-    add_student('PIE1', 'A', 'One', 'Primary 1'); add_student('PIE2', 'B', 'Two', 'Primary 1')
+    add_student('PIE1', 'A', 'One', 'Basic 1'); add_student('PIE2', 'B', 'Two', 'Basic 1')
     with A.app.app_context():
         c = A.db(); c.execute("UPDATE students SET status='Graduated' WHERE admission_no='PIE2'"); c.commit()
     page = Agent('pie_admin').get('/dashboard').get_data(as_text=True)

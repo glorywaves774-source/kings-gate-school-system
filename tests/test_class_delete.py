@@ -46,6 +46,6 @@ def test_subject_teacher_with_several_classes_blocks_delete():
     from test_v3 import add_user, Agent
     add_user('cd_admin2', 'Administrator')
     ag = Agent('cd_admin2'); tok = ag.token()
-    ag.c.post('/users', data={'_csrf': tok, 'full_name': 'Ms Subject', 'username': 'cd_st', 'password': 'LongPassword2026!', 'role': 'Subject Teacher', 'assigned_class': 'ST:JHS 1,JHS 2'})
-    r = ag.c.post(f'/classes/{_cid("JHS 2")}/delete', data={'_csrf': tok, 'confirm': '1'}, follow_redirects=True)
-    assert b'Ms Subject' in r.data and _exists('JHS 2')
+    ag.c.post('/users', data={'_csrf': tok, 'full_name': 'Ms Subject', 'username': 'cd_st', 'password': 'LongPassword2026!', 'role': 'Subject Teacher', 'assigned_class': 'ST:Basic 7,Basic 8'})
+    r = ag.c.post(f'/classes/{_cid("Basic 8")}/delete', data={'_csrf': tok, 'confirm': '1'}, follow_redirects=True)
+    assert b'Ms Subject' in r.data and _exists('Basic 8')
