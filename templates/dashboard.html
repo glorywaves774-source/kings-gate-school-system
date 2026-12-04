@@ -11,6 +11,11 @@
   <div class="stat-card tile t-orange"><span class="stat-icon blue-bg">＋</span><span class="stat-label">Admissions this month</span><strong>{{ new_this_month }}</strong><small>By admission date, up to today</small></div>
 </div>
 
+<div class="stat-grid residence-grid">
+  <a class="stat-card tile t-indigo" href="{{ url_for('students', status='Active', residence='Day') }}"><span class="stat-icon">☀</span><span class="stat-label">Day students</span><strong>{{ residence.Day }}</strong><small>{{ '%.0f'|format(residence.Day / active * 100) if active else 0 }}% of active</small></a>
+  <a class="stat-card tile t-slate" href="{{ url_for('students', status='Active', residence='Boarding') }}"><span class="stat-icon">⌂</span><span class="stat-label">Boarding students</span><strong>{{ residence.Boarding }}</strong><small>{{ '%.0f'|format(residence.Boarding / active * 100) if active else 0 }}% of active</small></a>
+</div>
+{% if residence.none %}<p class="muted small residence-note">{{ residence.none }} active pupil{{ '' if residence.none == 1 else 's' }} {{ 'has' if residence.none == 1 else 'have' }} no day or boarding status yet.{% if current_user.role in ['Administrator','Headteacher','Admissions Officer'] %} <a class="text-link" href="{{ url_for('students_residence') }}">Set day / boarding status</a>{% else %} <a class="text-link" href="{{ url_for('students', status='Active', residence='none') }}">View them</a>{% endif %}</p>{% endif %}
 <div class="stat-grid" style="grid-template-columns:repeat({{ 3 if show_fees else 1 }},minmax(0,1fr))">
   <div class="stat-card tile t-teal">
 <span class="stat-icon green">✓</span>

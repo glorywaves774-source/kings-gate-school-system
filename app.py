@@ -58,6 +58,7 @@ ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Class Teacher','S
 ASSIGNABLE_ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Admissions Officer','Class Teacher','Subject Teacher','Accountant','Librarian','Storekeeper','Parent/Guardian','Student']
 STUDENT_ACCESS_ROLES = {'Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher'}
 FINANCE_ROLES = {'Administrator','Accountant','Proprietor','Headteacher'}
+RESIDENCES = ('Day','Boarding')
 MANAGE_ROLES = {'Administrator','Headteacher','Admissions Officer'}
 VIEW_ALL_ROLES = {'Administrator','Proprietor','Headteacher'}
 
@@ -238,6 +239,8 @@ def init_db():
     student_cols={r[1] for r in conn.execute('PRAGMA table_info(students)').fetchall()}
     if 'photo_path' not in student_cols:
         conn.execute('ALTER TABLE students ADD COLUMN photo_path TEXT')
+    if 'residence' not in student_cols:  # 'Day' or 'Boarding'; empty until the school records it
+        conn.execute('ALTER TABLE students ADD COLUMN residence TEXT')
     user_cols={r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()}
     if 'must_change_password' not in user_cols:
         conn.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
@@ -469,6 +472,11 @@ def dashboard():
     for r in conn.execute("SELECT COALESCE(NULLIF(s.gender,''),'Unspecified') g, COUNT(*) n " + base + " AND s.status='Active' GROUP BY g", scope_args):
         genders[r['g'] if r['g'] in genders else 'Other'] += r['n']
 
+    # Day and boarding split of ACTIVE students; pupils with nothing recorded are counted separately.
+    residence = {'Day': 0, 'Boarding': 0, 'none': 0}
+    for r in conn.execute("SELECT COALESCE(NULLIF(s.residence,''),'none') r, COUNT(*) n " + base + " AND s.status='Active' GROUP BY r", scope_args):
+        residence[r['r'] if r['r'] in residence else 'none'] += r['n']
+
     # Active enrolment per class. Anything not in a listed class is shown as Unassigned so the chart always adds up to Active.
     class_rows = [dict(r) for r in conn.execute(
         "SELECT c.id, c.name, COUNT(s.id) n FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status='Active' "
@@ -505,7 +513,7 @@ def dashboard():
     fees_month, arrears = _fee_tile_figures() if show_fees else (None, None)
     recent = conn.execute('SELECT s.*, c.name class_name ' + base + ' ORDER BY s.created_at DESC, s.id DESC LIMIT 8', scope_args).fetchall()
     return render_template('dashboard.html', total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
-                           genders=genders, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
+                           genders=genders, residence=residence, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
                            class_count=len([r for r in class_rows if r['id']]), unassigned=unassigned,
                            attendance_today=attendance_today, present_today=present_today, fees_month=fees_month, show_fees=show_fees, arrears=arrears)
 
@@ -599,13 +607,16 @@ def students():
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
+    residence=request.args.get('residence','')
+    if residence in RESIDENCES: sql+=' AND s.residence=?'; args.append(residence)
+    elif residence=='none': sql+=" AND COALESCE(s.residence,'')=''"
     _sc=class_scope(current_user())
     if _sc is not None:
         if not _sc: abort(403)
         sql+=f' AND c.name IN {_in(_sc)}'; args+=_sc
     sql+=' ORDER BY s.last_name,s.first_name'
     rows=conn.execute(sql,args).fetchall()
-    return render_template('students.html', students=rows, student_choices=[x for x in conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id ORDER BY s.last_name,s.first_name").fetchall() if _sc is None or x['class_name'] in _sc], classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender}, can_manage=current_user()['role'] in MANAGE_ROLES)
+    return render_template('students.html', students=rows, student_choices=[x for x in conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id ORDER BY s.last_name,s.first_name").fetchall() if _sc is None or x['class_name'] in _sc], classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender,'residence':request.args.get('residence','')}, can_manage=current_user()['role'] in MANAGE_ROLES)
 
 @app.route('/students/new', methods=['GET','POST'])
 @roles_required(*MANAGE_ROLES)
@@ -621,8 +632,8 @@ def student_new():
             except ValueError: flash('Enter a valid date of birth.','error'); return render_template('student_form.html', student=None, classes=classes, admission_no=adm, title='Register student', form=request.form)
         if not first or not last or not f.get('admission_date'):
             flash('First name, last name, and admission date are required.','error')
-        elif f.get('status','Active') not in valid_status or f.get('gender','') not in valid_gender:
-            flash('Choose a valid enrolment status and gender.','error')
+        elif f.get('status','Active') not in valid_status or f.get('gender','') not in valid_gender or f.get('residence','') not in ('',)+RESIDENCES:
+            flash('Choose a valid enrolment status, gender and day/boarding status.','error')
         elif f.get('class_id','').isdigit() and not conn.execute('SELECT 1 FROM classes WHERE id=? AND active=1',(int(f['class_id']),)).fetchone():
             flash('Choose a valid active class.','error')
         elif f.get('dob') and date.fromisoformat(f['dob']) > date.today():
@@ -639,10 +650,33 @@ def student_new():
             cur=conn.execute('''INSERT INTO students(admission_no,first_name,last_name,dob,gender,nationality,address,admission_date,class_id,guardian_name,guardian_phone,guardian_email,guardian_occupation,guardian_address,emergency_name,emergency_phone,status,notes,photo_path)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),f.get('status','Active'),f.get('notes','').strip(),photo_path))
             sid=cur.lastrowid
+            conn.execute('UPDATE students SET residence=? WHERE id=?',(f.get('residence') or None,sid))
             cls=conn.execute('SELECT name FROM classes WHERE id=?',(class_id,)).fetchone()
             conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(sid,cls['name'] if cls else '',date.today().year,'Current',f.get('status','Active')))
             conn.commit(); audit('create','student',sid,adm); flash(f'Student record saved. Admission number: {adm}','success'); return redirect(url_for('student_detail', student_id=sid))
     return render_template('student_form.html', student=None, classes=classes, admission_no=make_admission_no(), title='Register student', form=request.form)
+
+@app.route('/students/day-boarding', methods=['GET','POST'])
+@roles_required(*sorted(MANAGE_ROLES))
+def students_residence():
+    """Set day or boarding status for many active pupils at once, one class at a time."""
+    conn=db(); class_id=request.values.get('class_id','')
+    sql="SELECT s.id,s.admission_no,s.first_name,s.last_name,s.residence,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active'"; args=[]
+    if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
+    elif class_id=='none': sql+=' AND s.class_id IS NULL'
+    rows=conn.execute(sql+' ORDER BY c.id,s.last_name,s.first_name',args).fetchall()
+    if request.method=='POST':
+        changed=0
+        for r in rows:
+            value=request.form.get(f'r_{r["id"]}')
+            if value is None: continue
+            if value not in ('',)+RESIDENCES: flash('Choose Day, Boarding or Not recorded for each pupil.','error'); return redirect(url_for('students_residence',class_id=class_id))
+            if (r['residence'] or '')!=value:
+                conn.execute('UPDATE students SET residence=? WHERE id=?',(value or None,r['id'])); changed+=1
+        conn.commit(); audit('update','student',None,f'Day/boarding status set for {changed} pupil(s)')
+        flash(f'Saved. {changed} pupil{"" if changed==1 else "s"} updated.','success'); return redirect(url_for('students_residence',class_id=class_id))
+    classes=conn.execute('SELECT id,name FROM classes WHERE active=1 ORDER BY id').fetchall()
+    return render_template('students_residence.html',rows=rows,classes=classes,class_id=class_id)
 
 @app.route('/students/<int:student_id>')
 @roles_required(*STUDENT_ACCESS_ROLES)
@@ -670,7 +704,7 @@ def student_edit(student_id):
             try: date.fromisoformat(f.get('dob'))
             except ValueError: flash('Enter a valid date of birth.','error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student', form=request.form if request.method=='POST' else None)
         if not first or not last or not adm or not f.get('admission_date'): flash('Name, admission number, and admission date are required.','error')
-        elif f.get('status','Active') not in {'Active','Transferred','Withdrawn','Graduated'} or f.get('gender','') not in {'','Male','Female','Other'}: flash('Choose a valid enrolment status and gender.','error')
+        elif f.get('status','Active') not in {'Active','Transferred','Withdrawn','Graduated'} or f.get('gender','') not in {'','Male','Female','Other'} or f.get('residence','') not in ('',)+RESIDENCES: flash('Choose a valid enrolment status, gender and day/boarding status.','error')
         elif conn.execute('SELECT 1 FROM students WHERE admission_no=? AND id<>?',(adm,student_id)).fetchone(): flash('Admission number is already assigned to another student.','error')
         else:
             class_id=int(f['class_id']) if f.get('class_id','').isdigit() else None
@@ -682,6 +716,7 @@ def student_edit(student_id):
                 flash(str(exc),'error'); return render_template('student_form.html', student=s, classes=classes, admission_no=s['admission_no'], title='Edit student', form=request.form if request.method=='POST' else None)
             conn.execute('''UPDATE students SET photo_path=?,admission_no=?,first_name=?,last_name=?,dob=?,gender=?,nationality=?,address=?,admission_date=?,class_id=?,guardian_name=?,guardian_phone=?,guardian_email=?,guardian_occupation=?,guardian_address=?,emergency_name=?,emergency_phone=?,status=?,notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?''',
              (photo_path,adm,first,last,f.get('dob') or None,f.get('gender') or None,f.get('nationality') or 'Ghanaian',f.get('address','').strip(),f['admission_date'],class_id,f.get('guardian_name','').strip(),f.get('guardian_phone','').strip(),f.get('guardian_email','').strip(),f.get('guardian_occupation','').strip(),f.get('guardian_address','').strip(),f.get('emergency_name','').strip(),f.get('emergency_phone','').strip(),status,f.get('notes','').strip(),student_id))
+            conn.execute('UPDATE students SET residence=? WHERE id=?',(f.get('residence') or None,student_id))
             if (old_class['name'] if old_class else '') != (new_class['name'] if new_class else '') or status != s['status']:
                 conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(student_id,new_class['name'] if new_class else '',date.today().year,'Current',status))
             conn.commit(); audit('update','student',student_id,adm); flash('Student record updated.','success'); return redirect(url_for('student_detail',student_id=student_id))
@@ -951,6 +986,9 @@ def export_students():
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
+    residence=request.args.get('residence','')
+    if residence in RESIDENCES: sql+=' AND s.residence=?'; args.append(residence)
+    elif residence=='none': sql+=" AND COALESCE(s.residence,'')=''"
     _sc=class_scope(u)
     if _sc is not None:
         if not _sc: abort(403)
@@ -1009,6 +1047,9 @@ def export_students_xlsx():
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
+    residence=request.args.get('residence','')
+    if residence in RESIDENCES: sql+=' AND s.residence=?'; args.append(residence)
+    elif residence=='none': sql+=" AND COALESCE(s.residence,'')=''"
     _sc=class_scope(u)
     if _sc is not None:
         if not _sc: abort(403)
@@ -1038,6 +1079,9 @@ def export_students_pdf():
     if class_id.isdigit(): sql+=' AND s.class_id=?'; args.append(int(class_id))
     if status: sql+=' AND s.status=?'; args.append(status)
     if gender: sql+=' AND s.gender=?'; args.append(gender)
+    residence=request.args.get('residence','')
+    if residence in RESIDENCES: sql+=' AND s.residence=?'; args.append(residence)
+    elif residence=='none': sql+=" AND COALESCE(s.residence,'')=''"
     _sc=class_scope(u)
     if _sc is not None:
         if not _sc: abort(403)
@@ -1051,7 +1095,7 @@ def export_students_pdf():
     story.append(table); doc.build(story); out.seek(0); audit('export','students',None,f'PDF {len(rows)} records')
     return send_file(out,as_attachment=True,download_name='kings_gate_students.pdf',mimetype='application/pdf')
 
-IMPORT_COLUMNS = ['Admission Number','First Name','Last Name','Admission Date','Date of Birth','Gender','Class','Nationality','Residential Address','Guardian Name','Guardian Phone','Guardian Email','Guardian Occupation','Guardian Address','Emergency Name','Emergency Phone','Status']
+IMPORT_COLUMNS = ['Admission Number','First Name','Last Name','Admission Date','Date of Birth','Gender','Class','Nationality','Residential Address','Guardian Name','Guardian Phone','Guardian Email','Guardian Occupation','Guardian Address','Emergency Name','Emergency Phone','Status','Day or Boarding']
 
 @app.route('/import', methods=['GET','POST'])
 @roles_required('Administrator','Headteacher','Admissions Officer')
@@ -1074,6 +1118,7 @@ def import_students():
                 cls=conn.execute('SELECT id FROM classes WHERE name=? AND active=1',(row['class_name'],)).fetchone() if row['class_name'] else None
                 cur=conn.execute('''INSERT INTO students(admission_no,first_name,last_name,dob,gender,nationality,address,admission_date,class_id,guardian_name,guardian_phone,guardian_email,guardian_occupation,guardian_address,emergency_name,emergency_phone,status)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(row['admission_no'],row['first_name'],row['last_name'],row['dob'] or None,row['gender'] or None,row['nationality'] or 'Ghanaian',row['address'],row['admission_date'],cls['id'] if cls else None,row['guardian_name'],row['guardian_phone'],row['guardian_email'],row['guardian_occupation'],row['guardian_address'],row['emergency_name'],row['emergency_phone'],row['status']))
+                if row.get('residence'): conn.execute('UPDATE students SET residence=? WHERE id=?',(row['residence'],cur.lastrowid))
                 conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(cur.lastrowid,row['class_name'],str(date.today().year),'Current',row['status'])); imported+=1
             conn.execute('DELETE FROM import_batches WHERE token=?',(token,)); conn.commit(); session.pop('student_import_token',None); audit('import','students',None,f'{imported} records imported')
         except Exception:
@@ -1094,7 +1139,7 @@ def import_students():
         if len(raw)>501: raise ValueError('Maximum import size is 500 student rows.')
         def norm(x): return re.sub(r'[^a-z0-9]+','',str(x or '').lower())
         header_map={norm(h):i for i,h in enumerate(raw[0])}
-        aliases={'admissionnumber':['admissionnumber','admissionno'],'firstname':['firstname'],'lastname':['lastname','surname'],'admissiondate':['admissiondate'],'dateofbirth':['dateofbirth','dob'],'gender':['gender'],'class':['class','classname'],'nationality':['nationality'],'address':['residentialaddress','address'],'guardianname':['guardianname'],'guardianphone':['guardianphone'],'guardianemail':['guardianemail'],'guardianoccupation':['guardianoccupation'],'guardianaddress':['guardianaddress'],'emergencyname':['emergencyname'],'emergencyphone':['emergencyphone'],'status':['status','enrolmentstatus']}
+        aliases={'admissionnumber':['admissionnumber','admissionno'],'firstname':['firstname'],'lastname':['lastname','surname'],'admissiondate':['admissiondate'],'dateofbirth':['dateofbirth','dob'],'gender':['gender'],'class':['class','classname'],'nationality':['nationality'],'address':['residentialaddress','address'],'guardianname':['guardianname'],'guardianphone':['guardianphone'],'guardianemail':['guardianemail'],'guardianoccupation':['guardianoccupation'],'guardianaddress':['guardianaddress'],'emergencyname':['emergencyname'],'emergencyphone':['emergencyphone'],'status':['status','enrolmentstatus'],'residence':['dayorboarding','dayboarding','residence','boarding','boardingstatus']}
         mapped={k:next((header_map[a] for a in opts if a in header_map),None) for k,opts in aliases.items()}
         for required in ('firstname','lastname','admissiondate'):
             if mapped[required] is None: raise ValueError('Required columns are First Name, Last Name and Admission Date. Use the downloadable template.')
@@ -1122,12 +1167,14 @@ def import_students():
                 except ValueError: errors.append(f'Row {line}: invalid date of birth.'); continue
             gender=val(cells,'gender')
             if gender and gender not in {'Male','Female','Other'}: errors.append(f'Row {line}: gender must be Male, Female or Other.'); continue
+            residence={'day':'Day','day student':'Day','boarding':'Boarding','boarder':'Boarding','boarding student':'Boarding','':''}.get(val(cells,'residence').strip().lower())
+            if residence is None: errors.append(f'Row {line}: Day or Boarding must be Day or Boarding.'); continue
             cls=val(cells,'class')
             if cls and cls not in known_classes: errors.append(f'Row {line}: unknown class {cls}.'); continue
             status=val(cells,'status') or 'Active'
             if status not in {'Active','Transferred','Withdrawn','Graduated'}: errors.append(f'Row {line}: invalid status.'); continue
             if adm in seen or db().execute('SELECT 1 FROM students WHERE admission_no=?',(adm,)).fetchone(): errors.append(f'Row {line}: duplicate admission number {adm}.'); continue
-            seen.add(adm); valid.append({'admission_no':adm[:80],'first_name':first[:100],'last_name':last[:100],'admission_date':adm_date,'dob':dob,'gender':gender,'class_name':cls,'nationality':val(cells,'nationality') or 'Ghanaian','address':val(cells,'address')[:500],'guardian_name':val(cells,'guardianname')[:150],'guardian_phone':val(cells,'guardianphone')[:50],'guardian_email':val(cells,'guardianemail')[:150],'guardian_occupation':val(cells,'guardianoccupation')[:150],'guardian_address':val(cells,'guardianaddress')[:500],'emergency_name':val(cells,'emergencyname')[:150],'emergency_phone':val(cells,'emergencyphone')[:50],'status':status})
+            seen.add(adm); valid.append({'residence':residence,'admission_no':adm[:80],'first_name':first[:100],'last_name':last[:100],'admission_date':adm_date,'dob':dob,'gender':gender,'class_name':cls,'nationality':val(cells,'nationality') or 'Ghanaian','address':val(cells,'address')[:500],'guardian_name':val(cells,'guardianname')[:150],'guardian_phone':val(cells,'guardianphone')[:50],'guardian_email':val(cells,'guardianemail')[:150],'guardian_occupation':val(cells,'guardianoccupation')[:150],'guardian_address':val(cells,'guardianaddress')[:500],'emergency_name':val(cells,'emergencyname')[:150],'emergency_phone':val(cells,'emergencyphone')[:50],'status':status})
         token=secrets.token_urlsafe(24); conn=db()
         conn.execute('DELETE FROM import_batches WHERE created_at<?',(time.time()-1800,))
         conn.execute('INSERT INTO import_batches(token,user_id,rows_json,errors_json,created_at) VALUES(?,?,?,?,?)',(token,current_user()['id'],json.dumps(valid),json.dumps(errors),time.time())); conn.commit()
