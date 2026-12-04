@@ -218,7 +218,7 @@ document.addEventListener('change', function (e) {
     var m = e.data || {}; if (m.kg !== 'sync') return;
     var waiting = m.pending ? ' ' + plural(m.pending, 'change') + ' saved on this device will be sent automatically.' : '';
     var others = m.otherUser ? ' ' + plural(m.otherUser, 'change') + ' from another account will be sent when that person signs in.' : '';
-    if (!navigator.onLine || m.state === 'offline') show('offline', 'You are offline. Pages you have opened before still work.' + (waiting || ' Changes you make are kept on this device and sent when the internet returns.') + others, m.failed);
+    if (!navigator.onLine || m.state === 'offline') show('offline', 'You are offline. Your pages are available from this device.' + (waiting || ' Changes you make are kept on this device and sent when the internet returns.') + others, m.failed);
     else if (m.state === 'syncing') show('syncing', 'Back online: sending ' + plural(m.pending, 'saved change') + '…', m.failed);
     else if (m.state === 'signin') show('signin', 'Sign in to send ' + plural(m.pending, 'change') + ' saved on this device.' + others, m.failed);
     else if (m.state === 'done' && m.synced) { show('done', 'Synced: ' + plural(m.synced, 'change') + ' made offline ' + (m.synced === 1 ? 'is' : 'are') + ' now saved in the school system.' + waiting + others, m.failed); if (!m.failed || !m.failed.length) hideSoon(); }
@@ -226,7 +226,7 @@ document.addEventListener('change', function (e) {
     else if (m.pending || m.otherUser) show('waiting', (waiting || '') + others);
     else if (bar && navigator.onLine) bar.hidden = true;
   });
-  window.addEventListener('offline', function () { post({ kg: 'status' }); show('offline', 'You are offline. Pages you have opened before still work. Changes you make are kept on this device and sent when the internet returns.'); });
+  window.addEventListener('offline', function () { post({ kg: 'status' }); show('offline', 'You are offline. Your pages are available from this device. Changes you make are kept on this device and sent when the internet returns.'); });
   window.addEventListener('online', function () { post({ kg: 'flush' }); });
   function start() {
     if (navigator.onLine) post({ kg: 'flush' }); else post({ kg: 'status' });
@@ -234,4 +234,24 @@ document.addEventListener('change', function (e) {
     if (out) out.addEventListener('submit', function () { post({ kg: 'logout' }); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();
+
+/* Offline mode: after signing in, ask the service worker to download this person's menu pages and entry forms in the
+   background, so the system works offline without opening every page first. The worker repeats this at most every 20 minutes. */
+(function () {
+  if (!('serviceWorker' in navigator) || !document.querySelector('.sidebar nav')) return;
+  if (navigator.connection && navigator.connection.saveData) return;       // respect the phone's data saver
+  function start() {
+    if (!navigator.onLine) return;
+    var urls = [];
+    Array.prototype.forEach.call(document.querySelectorAll('.sidebar nav a[href]'), function (a) {
+      if (a.origin !== location.origin) return;
+      urls.push(a.pathname + a.search);
+      var m = a.pathname.match(/^\/modules\/([a-z0-9-]+)$/);
+      if (m) urls.push('/modules/' + m[1] + '/new');
+    });
+    urls.push('/', '/students/new', '/fees/new', '/change-password');
+    navigator.serviceWorker.ready.then(function (r) { if (r.active) r.active.postMessage({ kg: 'warm', urls: urls }); });
+  }
+  if (document.readyState === 'complete') setTimeout(start, 1500); else window.addEventListener('load', function () { setTimeout(start, 1500); });
 })();

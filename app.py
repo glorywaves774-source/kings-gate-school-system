@@ -1,7 +1,7 @@
 import os, io, csv, sqlite3, secrets, time, re, math, json, mimetypes, uuid
 from datetime import date, datetime, timedelta
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, flash, session, g, make_response, abort, send_file, jsonify
+from flask import Flask, render_template, request, redirect, url_for, flash, session, g, make_response, abort, send_file, jsonify, has_request_context
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from werkzeug.exceptions import HTTPException
@@ -376,6 +376,7 @@ def roles_required(*roles):
 
 
 def audit(action, entity=None, entity_id=None, details=''):
+    if action == 'view' and has_request_context() and request.headers.get('X-KG-Prefetch'): return   # background offline download, not a person viewing
     u = current_user()
     db().execute('INSERT INTO audit_log(user_id,action,entity,entity_id,details) VALUES(?,?,?,?,?)',
                  (u['id'] if u else None, action, entity, entity_id, details))

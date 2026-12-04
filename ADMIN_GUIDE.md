@@ -50,7 +50,8 @@ Run `pytest -q`, resolve every test failure, and test all roles by trying both a
 
 The system keeps working when the internet drops.
 
-- **Pages you have opened** while online are kept on that device for the signed-in person and open without internet (a banner says you are offline). Pages never opened on that device show "You are offline".
+- **Your pages are downloaded automatically.** A few seconds after you sign in online, the device quietly downloads every page in your menu, the "add new" forms (attendance, marks, conduct, lab sessions, new pupil), each pupil's profile and, for fee staff, each pupil's payment form. This repeats every 20 minutes while online, so offline copies stay recent. Only pages your account may open are downloaded. A page that was never downloaded shows "You are offline".
+- **Before relying on it:** open the system online on that device once after an update, wait about half a minute, then it is ready for offline use. Phones with Data Saver on skip the automatic download (pages you open are still kept).
 - **Changes made offline** (registering, editing, attendance, marks, payments, lab sessions and so on) are kept on the device. The page says "Saved on this device".
 - **Syncing is automatic** as soon as the connection returns, in the order the changes were made. A banner shows "Synced: N changes". Each change is saved only once, even if the connection drops mid-sync.
 - If the sign-in has expired, the banner asks you to **sign in to send** the waiting changes. Changes are only ever sent under the account that made them; another person signing in on the same device sees how many are waiting but cannot send them.

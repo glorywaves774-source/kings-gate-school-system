@@ -97,3 +97,10 @@ def test_install_prompt_code_avoids_innerhtml():
     js = (ROOT / 'static/app.js').read_text()
     block = js[js.index('Installable app'):]
     assert 'innerHTML' not in block and 'serviceWorker' in block and 'beforeinstallprompt' in block
+
+
+def test_offline_worker_keeps_redirected_pages_and_downloads_menu():
+    body = A.app.test_client().get('/sw.js').get_data(as_text=True)
+    assert 'async function keepPage' in body and 'response.url' in body          # '/' -> '/dashboard' stored under both
+    assert 'async function warm' in body and "'X-KG-Prefetch': '1'" in body and '20 * 60 * 1000' in body
+    assert "students\\/\\d+" in body                                            # regex reaches the browser intact

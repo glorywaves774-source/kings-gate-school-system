@@ -21,7 +21,7 @@ OFFLINE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <a href="/" style="display:inline-block;background:{{ theme }};color:#fff;padding:12px 22px;border-radius:10px;font-weight:700;text-decoration:none">Try again</a>
 </main></body></html>"""
 
-SERVICE_WORKER = """'use strict';
+SERVICE_WORKER = r"""'use strict';
 // Kings Gate offline mode.
 //  - Static files: cached, refreshed in the background.
 //  - Pages: fetched from the network; a copy of each page a signed-in person opens is kept for that person only,
@@ -35,6 +35,7 @@ const OFFLINE_URL = '/offline';
 const PRECACHE = __PRECACHE__;
 const NO_QUEUE = ['/login', '/logout', '/admin/', '/import', '/communications', '/portal/pay', '/fees/mobile-money', '/webhooks/', '/sync/'];
 const DB = 'kg-offline', DBV = 1;
+const NO_WARM = ['/login', '/logout', '/admin/', '/sync/', '/private/', '/offline', '/portal/pay', '/export', '/import/template'];
 
 function idb() {
   return new Promise((resolve, reject) => {
@@ -117,13 +118,15 @@ self.addEventListener('fetch', event => {
         const user = response.headers.get('X-KG-User');
         if (user) {
           await put('meta', Number(user), 'user');
-          if (response.ok && response.headers.get('X-KG-Offline') === 'keep') (await caches.open('kg-pages-u' + user)).put(request, response.clone());
+          if (response.ok && response.headers.get('X-KG-Offline') === 'keep') await keepPage(user, request.url, response);
         }
         if (url.pathname === '/login') flush();
         return response;
       } catch (err) {
         const user = await getMeta('user');
-        const hit = user !== undefined && await (await caches.open('kg-pages-u' + user)).match(request, { ignoreVary: true });
+        const cache = user !== undefined && await caches.open('kg-pages-u' + user);
+        const plain = new URL(request.url); plain.hash = '';
+        const hit = cache && (await cache.match(plain.href, { ignoreVary: true }) || await cache.match(request, { ignoreVary: true }));
         return hit || caches.match(OFFLINE_URL);
       }
     })());
@@ -137,6 +140,52 @@ self.addEventListener('fetch', event => {
     }));
   }
 });
+
+// A page reached through a redirect (for example the start address '/' -> '/dashboard') cannot be replayed as-is,
+// so store a clean copy under both the address asked for and the final address.
+async function keepPage(user, askedUrl, response) {
+  const copy = new Response(await response.clone().blob(), { status: response.status, statusText: response.statusText, headers: response.headers });
+  const cache = await caches.open('kg-pages-u' + user);
+  const strip = u => { const x = new URL(u); x.hash = ''; return x.href; };
+  await cache.put(strip(askedUrl), copy.clone());
+  if (response.url && strip(response.url) !== strip(askedUrl)) await cache.put(strip(response.url), copy);
+}
+
+// Download the person's pages in the background, so the whole menu works offline without visiting each page first.
+let warming = null;
+async function warm(urls, user) {
+  if (warming) return warming;
+  warming = (async () => {
+    const last = await getMeta('warmed');
+    if (last && last.user === user && Date.now() - last.at < 20 * 60 * 1000) return;
+    const seen = new Set(), queue = [];
+    const add = u => { try { const x = new URL(u, self.location.origin); x.hash = '';
+      if (x.origin !== self.location.origin || NO_WARM.some(p => x.pathname.startsWith(p)) || /\.(csv|xlsx|pdf|sql|png|jpe?g)$/i.test(x.pathname)) return;
+      if (!seen.has(x.href)) { seen.add(x.href); queue.push(x.href); } } catch (e) {} };
+    urls.forEach(add);
+    const cache = await caches.open('kg-pages-u' + user);
+    let done = 0;
+    while (queue.length && done < 700) {
+      const batch = queue.splice(0, 3);
+      await Promise.all(batch.map(async url => {
+        try {
+          const r = await fetch(url, { credentials: 'same-origin', headers: { 'X-KG-Prefetch': '1' }, redirect: 'follow' });
+          if (r.headers.get('X-KG-User') !== String(user)) return;     // signed out meanwhile: stop keeping pages
+          if (r.ok && r.headers.get('X-KG-Offline') === 'keep') {
+            await keepPage(user, url, r); done++;
+            const path = new URL(url).pathname;
+            if (path === '/students' || path === '/fees/new') {         // follow pupil profiles and payment forms one level down
+              const html = await r.clone().text();
+              for (const m of html.matchAll(/href="(\/(?:students\/\d+|fees\/new\/\d+))"/g)) add(m[1]);
+            }
+          }
+        } catch (e) {}
+      }));
+    }
+    await put('meta', { user, at: Date.now(), pages: done }, 'warmed');
+  })().finally(() => { warming = null; });
+  return warming;
+}
 
 let flushing = null;
 function flush() { if (!flushing) flushing = doFlush().finally(() => { flushing = null; }); return flushing; }
@@ -177,12 +226,13 @@ self.addEventListener('sync', event => { if (event.tag === 'kg-sync') event.wait
 self.addEventListener('message', event => {
   const m = event.data || {};
   if (m.kg === 'flush') event.waitUntil(flush());
+  else if (m.kg === 'warm') event.waitUntil(getMeta('user').then(u => u !== undefined && warm(m.urls || [], u)));
   else if (m.kg === 'status') event.waitUntil(status());
   else if (m.kg === 'dismiss') event.waitUntil(del('failed', m.id).then(() => status()));
   else if (m.kg === 'logout') event.waitUntil((async () => {
     const user = await getMeta('user');
     if (user !== undefined) await caches.delete('kg-pages-u' + user);
-    await del('meta', 'user');
+    await del('meta', 'user'); await del('meta', 'warmed');
   })());
 });
 """
