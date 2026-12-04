@@ -9,6 +9,17 @@
 6. Confirm the school class list and inspect the school branding.
 7. Create synthetic test records before importing any real data.
 
+## Super Admin
+
+The Super Admin is the top account. It can do everything an Administrator can, and it is the only role that can:
+
+- create Administrator and Super Admin accounts, or promote someone to either role;
+- edit, reset the password of, suspend or delete an Administrator or Super Admin account.
+
+Ordinary Administrators can still manage every other account and can edit their own name and username.
+
+When the system starts and no active Super Admin exists, it promotes one active Administrator automatically: the account named in the `SUPER_ADMIN_USERNAME` setting if set, otherwise the initial `admin` account, otherwise the oldest Administrator. The last active Super Admin cannot be demoted, suspended or deleted. To add another Super Admin, sign in as a Super Admin, open **User access** and choose the **Super Admin** role.
+
 ## Backups
 The Administrator can download a SQL dump from Database backup. Store it securely, restrict access and test restoration into a separate database. This is a manual backup function. It does not provide scheduled or off-site encrypted backup.
 

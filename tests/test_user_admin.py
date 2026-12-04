@@ -34,6 +34,8 @@ def test_edit_details_role_class_and_password_reset():
 
 def test_cannot_edit_own_role_or_delete_self_or_last_admin():
     ag = Agent('ua_boss'); tok = ag.token(); me = uid('ua_boss')
+    with A.app.app_context():  # managing other Administrator accounts needs a Super Admin
+        c = A.db(); c.execute("UPDATE users SET super_admin=1 WHERE id=?", (me,)); c.commit()
     ag.c.post(f'/users/{me}/edit', data={'_csrf': tok, 'full_name': 'Boss', 'username': 'ua_boss', 'role': 'Teacher'})
     assert row('ua_boss')['role'] == 'Administrator'
     r = ag.c.post(f'/users/{me}/delete', data={'_csrf': tok, 'confirm': '1'}, follow_redirects=True)
