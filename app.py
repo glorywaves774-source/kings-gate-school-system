@@ -191,6 +191,8 @@ def init_db():
     user_cols={r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()}
     if 'must_change_password' not in user_cols:
         conn.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
+    if 'super_admin' not in user_cols:
+        conn.execute('ALTER TABLE users ADD COLUMN super_admin INTEGER NOT NULL DEFAULT 0')
     default_admin=conn.execute('SELECT id,password_hash FROM users WHERE username=?',('admin',)).fetchone()
     if default_admin and check_password_hash(default_admin[1], 'ChangeMe123!'):
         conn.execute('UPDATE users SET must_change_password=1 WHERE id=?',(default_admin[0],))
@@ -209,7 +211,20 @@ def init_db():
         initial_password = initial_password or 'ChangeMe123!'
         conn.execute('INSERT INTO users(username,password_hash,full_name,role,must_change_password) VALUES(?,?,?,?,1)',
                      (initial_username, generate_password_hash(initial_password), 'System Administrator', 'Administrator'))
+    _ensure_super_admin(conn)
     conn.commit(); conn.close()
+
+
+def _ensure_super_admin(conn):
+    """Make sure one Super Admin exists. When there is none, promote an active Administrator: the one named by
+    SUPER_ADMIN_USERNAME, otherwise the initial admin account (ADMIN_INITIAL_USERNAME, default 'admin'), otherwise the oldest."""
+    if conn.execute("SELECT 1 FROM users WHERE role='Administrator' AND super_admin=1 AND active=1").fetchone(): return
+    for name in (os.environ.get('SUPER_ADMIN_USERNAME','').strip(), os.environ.get('ADMIN_INITIAL_USERNAME','admin').strip() or 'admin'):
+        row=conn.execute("SELECT id FROM users WHERE username=? AND role='Administrator' AND active=1",(name,)).fetchone() if name else None
+        if row: break
+    else:
+        row=conn.execute("SELECT id FROM users WHERE role='Administrator' AND active=1 ORDER BY id LIMIT 1").fetchone()
+    if row: conn.execute('UPDATE users SET super_admin=1 WHERE id=?',(row[0],))
 
 
 SCHOOL_CODE=''.join(ch for ch in os.environ.get('SCHOOL_CODE','KGI').upper() if ch.isalnum()) or 'KGI'
@@ -1048,9 +1063,11 @@ def import_template():
 def users():
     conn=db()
     if request.method=='POST':
-        f=request.form; username=f.get('username','').strip(); password=f.get('password',''); name=f.get('full_name','').strip(); role=f.get('role',''); assigned=normalise_assigned(role,f.get('assigned_class'))
+        f=request.form; username=f.get('username','').strip(); password=f.get('password',''); name=f.get('full_name','').strip(); choice=f.get('role',''); role,super_flag=_split_role(choice); assigned=normalise_assigned(role,f.get('assigned_class'))
         linked_student=f.get('student_id','').strip(); linked_children=[x for x in request.form.getlist('child_ids') if x.isdigit()]
-        if not username or not password or len(password)<12 or not name or role not in ASSIGNABLE_ROLES:
+        if role=='Administrator' and not is_super_admin(current_user()):
+            flash('Only a Super Admin can create Administrator or Super Admin accounts.','error')
+        elif not username or not password or len(password)<12 or not name or choice not in _roles_for(current_user()):
             flash('Provide a name, username, supported role, and password of at least 12 characters.','error')
         elif assigned is False:
             flash('That class choice is only for Subject Teachers, and must use JHS 1, JHS 2 and JHS 3.','error')
@@ -1064,19 +1081,19 @@ def users():
             flash('One or more selected children do not exist.','error')
         else:
             try:
-                cur=conn.execute('INSERT INTO users(username,password_hash,full_name,role,assigned_class,student_id,must_change_password) VALUES(?,?,?,?,?,?,1)',(username,generate_password_hash(password),name,role,assigned if role not in {'Parent/Guardian','Student'} else None,int(linked_student) if linked_student else None))
+                cur=conn.execute('INSERT INTO users(username,password_hash,full_name,role,assigned_class,student_id,must_change_password,super_admin) VALUES(?,?,?,?,?,?,1,?)',(username,generate_password_hash(password),name,role,assigned if role not in {'Parent/Guardian','Student'} else None,int(linked_student) if linked_student else None,super_flag))
                 if role=='Parent/Guardian':
                     child_ids=set(int(x) for x in linked_children)
                     if linked_student: child_ids.add(int(linked_student))
                     for child_id in child_ids:
                         conn.execute('INSERT OR IGNORE INTO parent_children(user_id,student_id) VALUES(?,?)',(cur.lastrowid,child_id))
-                conn.commit(); audit('create','user',cur.lastrowid,username); flash('User account created. The user must change the temporary password at first sign-in. Parent accounts are linked to all selected children.','success')
+                conn.commit(); audit('create','user',cur.lastrowid,f'{username} ({choice})'); flash('User account created. The user must change the temporary password at first sign-in. Parent accounts are linked to all selected children.','success')
             except sqlite3.IntegrityError: flash('Username already exists.','error')
         return redirect(url_for('users'))
     all_students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
     user_rows=conn.execute('SELECT u.*,s.admission_no linked_admission_no,s.first_name linked_first_name,s.last_name linked_last_name FROM users u LEFT JOIN students s ON s.id=u.student_id ORDER BY u.id DESC').fetchall()
     parent_child_map={row['id']:[x['student_id'] for x in conn.execute('SELECT student_id FROM parent_children WHERE user_id=?',(row['id'],)).fetchall()] for row in user_rows if row['role']=='Parent/Guardian'}
-    return render_template('users.html', users=user_rows, roles=ASSIGNABLE_ROLES, classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), students=all_students,parent_child_map=parent_child_map,st_choices=[(st_value(c),st_label(list(c))) for c in SUBJECT_TEACHER_CHOICES])
+    return render_template('users.html', users=user_rows, roles=_roles_for(current_user()), classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), students=all_students,parent_child_map=parent_child_map,st_choices=[(st_value(c),st_label(list(c))) for c in SUBJECT_TEACHER_CHOICES])
 
 @app.route('/users/<int:user_id>/children',methods=['POST'])
 @roles_required('Administrator')
@@ -1094,6 +1111,27 @@ def user_children(user_id):
     conn.executemany('INSERT INTO parent_children(user_id,student_id) VALUES(?,?)',[(user_id,x) for x in sorted(set(valid))])
     conn.execute('UPDATE users SET student_id=? WHERE id=?',(valid[0],user_id)); conn.commit(); audit('update','parent_children',user_id,f'Linked {len(set(valid))} student records')
     flash('Parent child links updated.','success'); return redirect(url_for('users'))
+
+SUPER_ADMIN='Super Admin'
+def is_super_admin(user):
+    return bool(user) and user['role']=='Administrator' and bool(user['super_admin'])
+def role_label(user):
+    return SUPER_ADMIN if is_super_admin(user) else user['role']
+app.jinja_env.globals.update(role_label=role_label, is_super_admin=is_super_admin)
+def _roles_for(viewer):
+    """Roles the signed-in user may hand out. Only a Super Admin can create Administrators and Super Admins."""
+    return [SUPER_ADMIN]+ASSIGNABLE_ROLES if is_super_admin(viewer) else [r for r in ASSIGNABLE_ROLES if r!='Administrator']
+def _split_role(choice):
+    """Form role choice -> (stored role, super_admin flag)."""
+    return ('Administrator',1) if choice==SUPER_ADMIN else (choice,0)
+def _active_super_count(conn, excluding=None):
+    q="SELECT COUNT(*) FROM users WHERE role='Administrator' AND super_admin=1 AND active=1"; a=[]
+    if excluding is not None: q+=' AND id<>?'; a.append(excluding)
+    return conn.execute(q,a).fetchone()[0]
+def _guard_admin_account(target):
+    """Only a Super Admin may change Administrator or Super Admin accounts other than their own."""
+    me=current_user()
+    return target['role']=='Administrator' and target['id']!=me['id'] and not is_super_admin(me)
 
 def _active_admin_count(conn, excluding=None):
     q="SELECT COUNT(*) FROM users WHERE role='Administrator' AND active=1"; a=[]
@@ -1121,23 +1159,27 @@ def user_edit(user_id):
     conn=db(); u=conn.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
     if not u: abort(404)
     me=current_user()['id']==user_id
+    if _guard_admin_account(u):
+        flash('Only a Super Admin can change Administrator or Super Admin accounts.','error'); return redirect(url_for('users'))
     if request.method=='POST':
-        f=request.form; username=f.get('username','').strip(); name=f.get('full_name','').strip(); role=f.get('role','') if not me else u['role']
+        f=request.form; username=f.get('username','').strip(); name=f.get('full_name','').strip(); choice=f.get('role','') if not me else role_label(u)
+        role,super_flag=_split_role(choice)
         assigned=normalise_assigned(role,f.get('assigned_class')); linked=f.get('student_id','').strip(); password=f.get('password','') if not me else ''
         portal=role in {'Parent/Guardian','Student'}; err=None
-        if not username or not name or role not in ASSIGNABLE_ROLES: err='Provide a name, a username and a supported role.'
+        if not username or not name or (not me and choice not in _roles_for(current_user())): err='Provide a name, a username and a supported role.'
         elif assigned is False: err='That class choice is only for Subject Teachers, and must use JHS 1, JHS 2 and JHS 3.'
         elif password and len(password)<12: err='A new temporary password must be at least 12 characters.'
         elif portal and not linked.isdigit(): err='Parent and student accounts must be linked to one student record.'
         elif not portal and linked: err='Only parent and student accounts are linked to a student record.'
         elif linked and not conn.execute('SELECT 1 FROM students WHERE id=?',(int(linked),)).fetchone(): err='Choose an existing student record.'
         elif u['role']=='Administrator' and role!='Administrator' and u['active'] and _active_admin_count(conn,user_id)==0: err='This is the only active Administrator, so the role cannot be changed.'
+        elif is_super_admin(u) and not super_flag and u['active'] and _active_super_count(conn,user_id)==0: err='This is the only active Super Admin, so the role cannot be changed.'
         if err: flash(err,'error'); return redirect(url_for('user_edit',user_id=user_id))
         try:
-            conn.execute('UPDATE users SET username=?,full_name=?,role=?,assigned_class=?,student_id=? WHERE id=?',(username,name,role,None if portal else assigned,int(linked) if portal else None,user_id))
+            conn.execute('UPDATE users SET username=?,full_name=?,role=?,assigned_class=?,student_id=?,super_admin=? WHERE id=?',(username,name,role,None if portal else assigned,int(linked) if portal else None,super_flag,user_id))
             if role=='Parent/Guardian': conn.execute('INSERT OR IGNORE INTO parent_children(user_id,student_id) VALUES(?,?)',(user_id,int(linked)))
             else: conn.execute('DELETE FROM parent_children WHERE user_id=?',(user_id,))
-            changes=[x for x,(a,b) in {'name':(u['full_name'],name),'username':(u['username'],username),'role':(u['role'],role),'class':(u['assigned_class'] or '',assigned or '')}.items() if a!=b]
+            changes=[x for x,(a,b) in {'name':(u['full_name'],name),'username':(u['username'],username),'role':(role_label(u),choice),'class':(u['assigned_class'] or '',assigned or '')}.items() if a!=b]
             if password:
                 conn.execute('UPDATE users SET password_hash=?,must_change_password=1 WHERE id=?',(generate_password_hash(password),user_id)); changes.append('password reset')
             conn.commit(); audit('update','user',user_id,u['username']+': '+(', '.join(changes) or 'no changes')); flash('User account updated.'+(' The user must change the temporary password at next sign-in.' if password else ''),'success')
@@ -1147,7 +1189,7 @@ def user_edit(user_id):
     classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall()
     students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
     st=[(st_value(c),st_label(list(c))) for c in SUBJECT_TEACHER_CHOICES]
-    return render_template('user_edit.html',u=u,me=me,roles=ASSIGNABLE_ROLES,classes=classes,students=students,st_choices=st)
+    return render_template('user_edit.html',u=u,me=me,roles=_roles_for(current_user()),classes=classes,students=students,st_choices=st)
 
 @app.route('/users/<int:user_id>/delete', methods=['POST'])
 @roles_required('Administrator')
@@ -1155,13 +1197,15 @@ def user_delete(user_id):
     conn=db(); u=conn.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
     if not u: abort(404)
     if user_id==current_user()['id']: flash('You cannot delete your own account.','error')
+    elif _guard_admin_account(u): flash('Only a Super Admin can delete Administrator or Super Admin accounts.','error')
+    elif is_super_admin(u) and u['active'] and _active_super_count(conn,user_id)==0: flash('This is the only active Super Admin and cannot be deleted.','error')
     elif not request.form.get('confirm'): flash('Tick the box to confirm the deletion.','error'); return redirect(url_for('user_edit',user_id=user_id))
     elif u['role']=='Administrator' and u['active'] and _active_admin_count(conn,user_id)==0: flash('This is the only active Administrator and cannot be deleted.','error')
     else:
         blockers=_release_user_refs(conn,user_id)
         if blockers:
             conn.rollback(); flash('This account has records that must keep its name ('+', '.join(sorted(set(blockers)))+'). Suspend the account instead of deleting it.','error'); return redirect(url_for('user_edit',user_id=user_id))
-        conn.execute('DELETE FROM users WHERE id=?',(user_id,)); conn.commit(); audit('delete','user',user_id,u['username']+' ('+u['role']+')'); flash('User account deleted.','success')
+        conn.execute('DELETE FROM users WHERE id=?',(user_id,)); conn.commit(); audit('delete','user',user_id,u['username']+' ('+role_label(u)+')'); flash('User account deleted.','success')
     return redirect(url_for('users'))
 
 @app.route('/users/<int:user_id>/toggle', methods=['POST'])
@@ -1170,7 +1214,9 @@ def user_toggle(user_id):
     if user_id == current_user()['id']: flash('You cannot deactivate your own account.','error')
     else:
         u=db().execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
-        if u: db().execute('UPDATE users SET active=? WHERE id=?',(0 if u['active'] else 1,user_id)); db().commit(); audit('change_status','user',user_id,u['username']); flash('User account status updated.','success')
+        if u and _guard_admin_account(u): flash('Only a Super Admin can suspend or reactivate Administrator or Super Admin accounts.','error')
+        elif u and is_super_admin(u) and u['active'] and _active_super_count(db(),user_id)==0: flash('This is the only active Super Admin and cannot be suspended.','error')
+        elif u: db().execute('UPDATE users SET active=? WHERE id=?',(0 if u['active'] else 1,user_id)); db().commit(); audit('change_status','user',user_id,u['username']); flash('User account status updated.','success')
     return redirect(url_for('users'))
 
 @app.route('/portal')
