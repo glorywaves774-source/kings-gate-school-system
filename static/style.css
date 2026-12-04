@@ -356,3 +356,11 @@ th,td{padding-left:12px;padding-right:12px}
 }
 .stat-grid.lab-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
 @media(max-width:1150px){.stat-grid.lab-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Offline / sync banner */
+.kg-sync{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:2000;max-width:min(680px,calc(100vw - 24px));padding:11px 16px;border-radius:12px;
+  font:600 14px/1.45 system-ui,sans-serif;box-shadow:0 10px 30px #211a2d33;color:#fff;background:#3b3248}
+.kg-sync-offline{background:#5b3b00}.kg-sync-syncing,.kg-sync-waiting{background:#2c357d}.kg-sync-done{background:#15774a}.kg-sync-signin,.kg-sync-error{background:#8a1c2e}
+.kg-sync-failed{margin-top:6px;font-weight:500;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.kg-sync-dismiss{background:#ffffff26;color:#fff;border:1px solid #ffffff66;border-radius:8px;padding:4px 10px;font:600 13px system-ui,sans-serif;cursor:pointer;min-height:32px}
+@media(max-width:760px){.kg-sync{bottom:calc(92px + env(safe-area-inset-bottom))}}
+@media print{.kg-sync{display:none!important}}

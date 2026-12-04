@@ -1,7 +1,7 @@
 import os, io, csv, sqlite3, secrets, time, re, math, json, mimetypes, uuid
 from datetime import date, datetime, timedelta
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, flash, session, g, make_response, abort, send_file
+from flask import Flask, render_template, request, redirect, url_for, flash, session, g, make_response, abort, send_file, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from werkzeug.exceptions import HTTPException
@@ -211,6 +211,7 @@ def init_db():
       action TEXT NOT NULL, entity TEXT, entity_id INTEGER, details TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS offline_sync (id TEXT PRIMARY KEY, user_id INTEGER, path TEXT, status TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS school_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       module_key TEXT NOT NULL,
@@ -3063,6 +3064,58 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' 
        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; form-action 'self'; "
        "frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
 
+
+# -- offline mode: pages kept on the device, changes queued offline and replayed on reconnect ---------------
+OFFLINE_NO_KEEP = ('/login', '/logout', '/admin/', '/sync/', '/offline', '/private/')
+
+def no_offline_copy():
+    """Called by the page template when it shows one-time messages: such a page is not kept for offline use."""
+    g.no_offline_copy = True; return ''
+app.jinja_env.globals.update(no_offline_copy=no_offline_copy)
+
+@app.route('/sync/token')
+def sync_token():
+    """A fresh form token for replaying changes made offline. Same-origin scripts only (browsers block other sites from reading it)."""
+    u = current_user()
+    if not u: return jsonify({'status': 'signin'}), 401
+    if not session.get('csrf'): session['csrf'] = secrets.token_hex(32)
+    resp = jsonify({'csrf': session['csrf'], 'user': u['id']}); resp.headers['Cache-Control'] = 'no-store'; return resp
+
+@app.before_request
+def offline_replay_guard():
+    oid = request.headers.get('X-Offline-Id')
+    if request.method != 'POST' or not oid: return None
+    u = current_user()
+    if not u: return jsonify({'status': 'signin'}), 401
+    if request.headers.get('X-Offline-User') != str(u['id']):
+        return jsonify({'status': 'error', 'messages': [['error', 'This change was made under a different account.']]}), 409
+    if len(oid) > 80: abort(400)
+    if db().execute('SELECT 1 FROM offline_sync WHERE id=?', (oid,)).fetchone():
+        return jsonify({'status': 'duplicate'})
+    g.offline_id = oid
+    return None
+
+@app.after_request
+def offline_headers(response):
+    oid = getattr(g, 'offline_id', None)
+    if oid:
+        flashes = session.pop('_flashes', []) if '_flashes' in session else []
+        failed = response.status_code >= 400 or any(cat == 'error' for cat, _ in flashes) or (response.status_code == 200 and not flashes)
+        status = 'error' if failed else 'ok'
+        if response.status_code == 200 and not flashes: flashes = [['error', 'The form was shown again instead of being saved. Open the page and check the details.']]
+        try:
+            db().execute('INSERT OR IGNORE INTO offline_sync(id,user_id,path,status) VALUES(?,?,?,?)', (oid, current_user()['id'], request.path, status)); db().commit()
+        except sqlite3.Error: pass
+        if status == 'ok': audit('sync', 'offline', None, f'Saved a change made offline: {request.path}')
+        out = jsonify({'status': status, 'messages': [list(f) for f in flashes], 'location': response.headers.get('Location', '')})
+        return security_headers(out)
+    u = current_user() if request.endpoint not in (None, 'static') else None
+    if u and request.method == 'GET':
+        response.headers['X-KG-User'] = str(u['id'])
+        if (response.status_code == 200 and response.mimetype == 'text/html' and not getattr(g, 'no_offline_copy', False)
+                and not request.path.startswith(OFFLINE_NO_KEEP)):
+            response.headers['X-KG-Offline'] = 'keep'
+    return response
 
 @app.after_request
 def security_headers(response):

@@ -45,3 +45,15 @@ Run `pytest -q`, resolve every test failure, and test all roles by trying both a
 - **Staff leave:** Staff leave to record a request and decision; Leave balances shows days used and remaining.
 - **Terms and grading:** Academic terms (mark one Current) and Grading scale (one record per grade) before printing report cards.
 - **Restore a backup:** download a backup first, then Restore backup. The current data is saved as a safety copy on the server before it is replaced, and everyone is signed out.
+
+## Working offline
+
+The system keeps working when the internet drops.
+
+- **Pages you have opened** while online are kept on that device for the signed-in person and open without internet (a banner says you are offline). Pages never opened on that device show "You are offline".
+- **Changes made offline** (registering, editing, attendance, marks, payments, lab sessions and so on) are kept on the device. The page says "Saved on this device".
+- **Syncing is automatic** as soon as the connection returns, in the order the changes were made. A banner shows "Synced: N changes". Each change is saved only once, even if the connection drops mid-sync.
+- If the sign-in has expired, the banner asks you to **sign in to send** the waiting changes. Changes are only ever sent under the account that made them; another person signing in on the same device sees how many are waiting but cannot send them.
+- If the school system refuses a change (for example a duplicate class name), the banner lists it with the reason so it can be re-entered.
+- **Signing out deletes** that person's saved pages from the device.
+- Some actions always need the internet and are never queued: signing in and out, backups, importing students, sending SMS/email, and mobile money payments.

@@ -188,3 +188,50 @@ document.addEventListener('change', function (e) {
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
+
+/* Offline mode: shows whether you are offline, how many changes are waiting on this device, and sync results.
+   The service worker (sw.js) keeps the changes and sends them when the internet returns. */
+(function () {
+  if (!('serviceWorker' in navigator)) return;
+  var bar = null, hideTimer = null;
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+  function show(kind, text, failed) {
+    if (!bar) { bar = el('div', 'kg-sync'); bar.setAttribute('role', 'status'); bar.setAttribute('aria-live', 'polite'); document.body.appendChild(bar); }
+    clearTimeout(hideTimer);
+    bar.className = 'kg-sync kg-sync-' + kind; bar.textContent = '';
+    bar.appendChild(el('span', 'kg-sync-text', text));
+    (failed || []).forEach(function (f) {
+      var row = el('div', 'kg-sync-failed');
+      var what = (f.url || '').replace(location.origin, '');
+      row.appendChild(el('span', '', 'Not saved (' + what + '): ' + ((f.messages && f.messages[0] && f.messages[0][1]) || 'check this change') + ' '));
+      var b = el('button', 'kg-sync-dismiss', 'Dismiss'); b.type = 'button';
+      b.addEventListener('click', function () { post({ kg: 'dismiss', id: f.id }); });
+      row.appendChild(b); bar.appendChild(row);
+    });
+    bar.hidden = false;
+  }
+  function hideSoon() { clearTimeout(hideTimer); hideTimer = setTimeout(function () { if (bar && navigator.onLine) bar.hidden = true; }, 6000); }
+  function post(msg) { navigator.serviceWorker.ready.then(function (r) { if (r.active) r.active.postMessage(msg); }); }
+  function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
+
+  navigator.serviceWorker.addEventListener('message', function (e) {
+    var m = e.data || {}; if (m.kg !== 'sync') return;
+    var waiting = m.pending ? ' ' + plural(m.pending, 'change') + ' saved on this device will be sent automatically.' : '';
+    var others = m.otherUser ? ' ' + plural(m.otherUser, 'change') + ' from another account will be sent when that person signs in.' : '';
+    if (!navigator.onLine || m.state === 'offline') show('offline', 'You are offline. Pages you have opened before still work.' + (waiting || ' Changes you make are kept on this device and sent when the internet returns.') + others, m.failed);
+    else if (m.state === 'syncing') show('syncing', 'Back online: sending ' + plural(m.pending, 'saved change') + '…', m.failed);
+    else if (m.state === 'signin') show('signin', 'Sign in to send ' + plural(m.pending, 'change') + ' saved on this device.' + others, m.failed);
+    else if (m.state === 'done' && m.synced) { show('done', 'Synced: ' + plural(m.synced, 'change') + ' made offline ' + (m.synced === 1 ? 'is' : 'are') + ' now saved in the school system.' + waiting + others, m.failed); if (!m.failed || !m.failed.length) hideSoon(); }
+    else if (m.failed && m.failed.length) show('error', plural(m.failed.length, 'change') + ' made offline could not be saved:', m.failed);
+    else if (m.pending || m.otherUser) show('waiting', (waiting || '') + others);
+    else if (bar && navigator.onLine) bar.hidden = true;
+  });
+  window.addEventListener('offline', function () { post({ kg: 'status' }); show('offline', 'You are offline. Pages you have opened before still work. Changes you make are kept on this device and sent when the internet returns.'); });
+  window.addEventListener('online', function () { post({ kg: 'flush' }); });
+  function start() {
+    if (navigator.onLine) post({ kg: 'flush' }); else post({ kg: 'status' });
+    var out = document.querySelector('form[action$="/logout"]');
+    if (out) out.addEventListener('submit', function () { post({ kg: 'logout' }); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();

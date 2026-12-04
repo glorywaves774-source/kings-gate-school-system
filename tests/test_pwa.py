@@ -45,8 +45,13 @@ def test_service_worker_headers_and_privacy():
     body = r.get_data(as_text=True)
     assert "startsWith('/static/')" in body and "request.mode === 'navigate'" in body
     # only public files may be pre-cached
-    for risky in ('/students', '/fees', '/staff', '/dashboard', '/api'):
-        assert risky not in body
+    import json, re
+    precache = json.loads(re.search(r'const PRECACHE = (\[.*?\]);', body).group(1))
+    assert all(p == '/offline' or p.startswith('/static/') for p in precache)
+    # offline copies of pages are kept per account and deleted on sign-out; payments, sign-in and admin are never queued
+    assert "'kg-pages-u' + user" in body and "m.kg === 'logout'" in body and 'caches.delete' in body
+    for never in ('/login', '/logout', '/admin/', '/portal/pay', '/fees/mobile-money', '/communications'):
+        assert never in body.split('const NO_QUEUE = ', 1)[1].split(';', 1)[0]
 
 
 def test_offline_page_is_public():
