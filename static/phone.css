@@ -1,0 +1,53 @@
+/* Kings Gate phone view (UI standard kit). Everything here is inside max-width:760px, so desktop and tablets are unchanged. */
+@media (max-width:760px){
+  :root{--pn-accent:#50106e;--pn-ink:#211a2d}
+  /* the purple sidebar becomes the slide-in menu */
+  .sidebar[data-pn-drawer]{background:linear-gradient(180deg,#28103c,#170a2b)!important;color:#fff}
+  [data-pn-drawer] .brand{display:flex;align-items:center;gap:10px;padding:4px 48px 12px 4px;border-bottom:1px solid #ffffff1f}
+  [data-pn-drawer] .role-chip{display:inline-block!important;margin:12px 4px 0}
+  [data-pn-drawer] nav a{color:#f1e6f7!important}
+  [data-pn-drawer] nav a:hover,[data-pn-drawer] nav a:focus-visible{background:#ffffff1a}
+  [data-pn-drawer] nav a[aria-current="page"]{background:#ffffff26;color:#fff!important;font-weight:700}
+  [data-pn-drawer] .sidebar-bottom{display:grid!important;gap:10px;padding:14px 4px 4px;border-top:1px solid #ffffff1f}
+  [data-pn-drawer] .sidebar-bottom a,[data-pn-drawer] .logout{min-height:44px;display:inline-flex;align-items:center}
+  /* top bar: menu button beside the page title */
+  .topbar{display:flex!important;align-items:center;gap:0;flex-wrap:nowrap}
+  .topbar-title{flex:1 1 auto;min-width:0}
+  .topbar h1{overflow-wrap:anywhere}
+  .main{margin-left:0!important}
+
+  /* tab bar: columns may shrink so five tabs always fit a 360px screen */
+  .pn-tabbar{grid-auto-columns:minmax(0,1fr)!important}
+
+  /* nothing may push the page wider than the screen */
+  .content input,.content select,.content textarea{max-width:100%}
+  .content input[type=file]{width:100%;min-width:0}
+  .receipt-fields{grid-template-columns:1fr!important}
+  .receipt-fields b{overflow-wrap:anywhere}
+  .receipt-head p,.receipt-fields span,.receipt-sign span{font-size:12px!important}
+  /* A4 report sheets keep their printed layout and scroll sideways inside their own box */
+  .report-sheet{overflow-x:auto!important;overflow-y:visible!important;-webkit-overflow-scrolling:touch}
+  .report-sheet .rs-table{min-width:520px}
+
+  /* comfortable thumb targets (36px+) for links and controls inside pages */
+  .content .text-link,.content a.bar-label,.content .receipt-actions a,.footer a{display:inline-flex;align-items:center;min-height:40px}
+  .content input[type=checkbox],.content input[type=radio]{width:22px;height:22px;flex:0 0 22px}
+  .content label:has(> input[type=checkbox]){display:flex;align-items:center;gap:10px;min-height:44px}
+  .bar-row{min-height:40px}
+  .content .btn,.content .button,.content button{min-height:44px}
+
+  /* readable text: nothing smaller than 12px */
+  .split-chip{font-size:12px!important}
+  .stat-card small,.muted.small,.table-sub,.content small{font-size:12px}
+
+  /* dashboard: the attendance/fees row stacks; long money amounts wrap instead of widening the page */
+  .stat-grid[style]{grid-template-columns:1fr!important}
+  .stat-card strong{overflow-wrap:anywhere}
+  .receipt-sign{grid-template-columns:1fr!important;display:grid!important}
+  .receipt-fields b,.receipt-sign b{font-size:13px!important}
+
+  .column-chart .col span,.receipt-note{font-size:12px!important}
+  .column-chart .col span{letter-spacing:-.2px}
+
+  .status-list a{display:inline-flex;align-items:center;min-height:40px}
+}

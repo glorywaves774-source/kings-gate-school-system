@@ -175,3 +175,16 @@ document.addEventListener('change', function (e) {
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
+
+/* Phone menu: mark the sidebar link for the current page, so the menu highlights it and scrolls to it when opened. */
+(function () {
+  function init() {
+    var links = document.querySelectorAll('.sidebar nav a[href]'), here = location.pathname, best = null;
+    Array.prototype.forEach.call(links, function (a) {
+      var p = a.pathname;
+      if (p === here || (p.length > 1 && here.indexOf(p + '/') === 0)) { if (!best || p.length > best.pathname.length) best = a; }
+    });
+    if (best) best.setAttribute('aria-current', 'page');
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
