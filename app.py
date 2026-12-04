@@ -490,11 +490,15 @@ def dashboard():
     attendance_today, present_today = att['total'], att['present']
     show_fees = user['role'] in {'Administrator', 'Proprietor', 'Headteacher'}
     fees_month = conn.execute('SELECT COALESCE(SUM(amount),0) FROM fees WHERE payment_date>=? AND payment_date<=?', (today.replace(day=1).isoformat(), today.isoformat())).fetchone()[0] if show_fees else None
+    arrears = None
+    if show_fees:
+        _rows, _tot = _arrears_data()
+        arrears = {'total': _tot['balance'], 'overdue': _tot['overdue'], 'pupils': len(_rows)}
     recent = conn.execute('SELECT s.*, c.name class_name ' + base + ' ORDER BY s.created_at DESC, s.id DESC LIMIT 8', scope_args).fetchall()
     return render_template('dashboard.html', total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
                            genders=genders, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
                            class_count=len([r for r in class_rows if r['id']]), unassigned=unassigned,
-                           attendance_today=attendance_today, present_today=present_today, fees_month=fees_month, show_fees=show_fees)
+                           attendance_today=attendance_today, present_today=present_today, fees_month=fees_month, show_fees=show_fees, arrears=arrears)
 
 def _save_passport_photo(upload, category, old_path=None):
     """Validate, normalize and privately store a passport photograph."""

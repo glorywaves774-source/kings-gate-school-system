@@ -11,7 +11,7 @@
   <div class="stat-card tile t-orange"><span class="stat-icon blue-bg">＋</span><span class="stat-label">Admissions this month</span><strong>{{ new_this_month }}</strong><small>By admission date, up to today</small></div>
 </div>
 
-<div class="stat-grid" style="grid-template-columns:repeat({{ 2 if show_fees else 1 }},minmax(0,1fr))">
+<div class="stat-grid" style="grid-template-columns:repeat({{ 3 if show_fees else 1 }},minmax(0,1fr))">
   <div class="stat-card tile t-teal">
 <span class="stat-icon green">✓</span>
 <span class="stat-label">Attendance marked today</span>
@@ -23,7 +23,13 @@
 <span class="stat-label">Fees collected</span>
 <strong>GH₵ {{ '%.2f'|format(fees_month) }}</strong>
 <small>This month, to date</small>
-</div>{% endif %}
+</div>
+  <a class="stat-card tile t-red" href="{{ url_for('fees_arrears') }}">
+<span class="stat-icon">!</span>
+<span class="stat-label">Fee arrears</span>
+<strong>GH₵ {{ '{:,.2f}'.format(arrears.total) }}</strong>
+<small>{% if arrears.pupils %}{{ arrears.pupils }} pupil{{ '' if arrears.pupils == 1 else 's' }} owing · GH₵ {{ '{:,.2f}'.format(arrears.overdue) }} overdue{% else %}No outstanding invoices{% endif %}</small>
+</a>{% endif %}
 </div>
 
 <div class="dashboard-grid">

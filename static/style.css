@@ -276,3 +276,4 @@ th,td{padding-left:12px;padding-right:12px}
 .rs-compact .rs-req,.rs-compact .rs-req-title{line-height:1.25}
 .rs-compact .rs-left{gap:2px}
 .rs-compact .rs-table col.c-subj{width:22%}
+.stat-card.t-red{background:linear-gradient(135deg,#8a1c2e,#a8293f)}
