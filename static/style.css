@@ -279,3 +279,18 @@ th,td{padding-left:12px;padding-right:12px}
 .stat-card.t-red{background:linear-gradient(135deg,#8a1c2e,#a8293f)}
 .stat-grid.fee-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(max-width:760px){.stat-grid.fee-tiles{grid-template-columns:1fr}}
+/* Class enrolment chart: each class gets its own bar colour (cycled by position in the list) */
+.bar-fill.bar-c0{background:#7b1fa2}
+.bar-fill.bar-c1{background:#c2185b}
+.bar-fill.bar-c2{background:#d32f2f}
+.bar-fill.bar-c3{background:#e65100}
+.bar-fill.bar-c4{background:#9e7700}
+.bar-fill.bar-c5{background:#558b2f}
+.bar-fill.bar-c6{background:#2e7d32}
+.bar-fill.bar-c7{background:#00796b}
+.bar-fill.bar-c8{background:#0277bd}
+.bar-fill.bar-c9{background:#1a49a8}
+.bar-fill.bar-c10{background:#3949ab}
+.bar-fill.bar-c11{background:#5d4037}
+.bar-fill.bar-c12{background:#546e7a}
+.bar-fill.bar-c13{background:#880e4f}

@@ -239,9 +239,12 @@ def init_db():
     if default_admin and check_password_hash(default_admin[1], 'ChangeMe123!'):
         conn.execute('UPDATE users SET must_change_password=1 WHERE id=?',(default_admin[0],))
     _rename_classes(conn)
-    defaults = ['Creche','Nursery','Kindergarten'] + [f'Basic {i}' for i in range(1,10)]
-    for name in defaults:
-        conn.execute('INSERT OR IGNORE INTO classes(name) VALUES (?)', (name,))
+    # Default classes are added only to a brand-new system. Once the school has its own list, deleted or renamed
+    # classes stay gone.
+    if not conn.execute('SELECT 1 FROM classes LIMIT 1').fetchone():
+        defaults = ['Creche','Nursery','Kindergarten'] + [f'Basic {i}' for i in range(1,10)]
+        for name in defaults:
+            conn.execute('INSERT OR IGNORE INTO classes(name) VALUES (?)', (name,))
     # Migrate existing one-child portal accounts into the normalized relationship table.
     conn.execute("INSERT OR IGNORE INTO parent_children(user_id,student_id) SELECT id,student_id FROM users WHERE role='Parent/Guardian' AND student_id IS NOT NULL")
     count = conn.execute('SELECT COUNT(*) FROM users').fetchone()[0]
