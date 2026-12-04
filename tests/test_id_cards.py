@@ -27,7 +27,6 @@ def test_student_and_staff_cards():
     assert 'IDC-001' in batch and 'IDC-002' not in batch
     staff = ag.get('/id-cards/staff').get_data(as_text=True)
     assert 'STAFF IDENTITY CARD' in staff and 'Kwesi Teacher' in staff and 'STF-9' in staff and 'Left School' not in staff
-    for who in ('idc_teacher', 'idc_acct'):
-        assert Agent(who).get(f'/students/{sid}/id-card').status_code == 403
-        assert Agent(who).get('/id-cards/staff').status_code == 403
+    assert Agent('idc_teacher').get(f'/students/{sid}/id-card').status_code == 403 and Agent('idc_teacher').get('/id-cards/staff').status_code == 403
+    assert Agent('idc_acct').get(f'/students/{sid}/id-card').status_code == 200 and Agent('idc_acct').get('/id-cards/staff').status_code == 200
     assert A._card_validity(A.date(2026, 12, 4))[1] == '31 Jul 2027' and A._card_validity(A.date(2027, 3, 1))[1] == '31 Jul 2027'

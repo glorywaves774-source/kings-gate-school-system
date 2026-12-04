@@ -56,11 +56,11 @@ PWA_ENDPOINTS = register_pwa(app, name='Kings Gate International School', short_
 ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Class Teacher','Subject Teacher','Accountant','Admissions Officer','Librarian','Storekeeper','Parent/Guardian','Student']
 
 ASSIGNABLE_ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Admissions Officer','Class Teacher','Subject Teacher','Accountant','Librarian','Storekeeper','Parent/Guardian','Student']
-STUDENT_ACCESS_ROLES = {'Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher'}
+STUDENT_ACCESS_ROLES = {'Administrator','Proprietor','Accountant','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher'}
 FINANCE_ROLES = {'Administrator','Accountant','Proprietor','Headteacher'}
 RESIDENCES = ('Day','Boarding')
 MANAGE_ROLES = {'Administrator','Headteacher','Admissions Officer'}
-VIEW_ALL_ROLES = {'Administrator','Proprietor','Headteacher'}
+VIEW_ALL_ROLES = {'Administrator','Proprietor','Accountant','Headteacher'}
 
 
 def db():
@@ -286,7 +286,7 @@ def _ensure_super_admin(conn):
 
 
 SCHOOL_CODE=''.join(ch for ch in os.environ.get('SCHOOL_CODE','KGI').upper() if ch.isalnum()) or 'KGI'
-DASHBOARD_ROLES={'Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher'}
+DASHBOARD_ROLES={'Administrator','Proprietor','Accountant','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher'}
 
 def home_url(user=None):
     """Landing page that each role is actually permitted to open."""
@@ -294,7 +294,6 @@ def home_url(user=None):
     if not user: return url_for('login')
     role=user['role']
     if role in {'Parent/Guardian','Student'}: return url_for('portal')
-    if role=='Accountant': return url_for('fees_directory')
     if role in DASHBOARD_ROLES: return url_for('dashboard')
     if role=='Librarian': return url_for('module_list',key='library')
     if role=='Storekeeper': return url_for('module_list',key='inventory')
@@ -518,7 +517,7 @@ def dashboard():
         att_sql += f' AND class_name IN {_in(scope)}'; att_args += scope
     att = conn.execute(att_sql, att_args).fetchone()
     attendance_today, present_today = att['total'], att['present']
-    show_fees = user['role'] in {'Administrator', 'Proprietor', 'Headteacher'}
+    show_fees = user['role'] in {'Administrator', 'Proprietor', 'Accountant', 'Headteacher'}
     fees_month, arrears = _fee_tile_figures() if show_fees else (None, None)
     recent = conn.execute('SELECT s.*, c.name class_name ' + base + ' ORDER BY s.created_at DESC, s.id DESC LIMIT 8', scope_args).fetchall()
     return render_template('dashboard.html', total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
@@ -865,7 +864,7 @@ def receipt_delete(fee_id):
     return redirect(url_for('receipt',fee_id=fee_id))
 
 @app.route('/reports')
-@roles_required('Administrator','Proprietor','Headteacher','Admissions Officer')
+@roles_required('Administrator','Proprietor','Accountant','Headteacher','Admissions Officer')
 def reports():
     conn=db()
     rows=[dict(r) for r in conn.execute("SELECT c.name class_name,COUNT(s.id) total,COALESCE(SUM(CASE WHEN s.gender='Male' THEN 1 ELSE 0 END),0) male,COALESCE(SUM(CASE WHEN s.gender='Female' THEN 1 ELSE 0 END),0) female FROM classes c LEFT JOIN students s ON s.class_id=c.id AND s.status='Active' GROUP BY c.id ORDER BY c.id").fetchall()]
@@ -909,7 +908,7 @@ def invoice_new():
     return render_template('invoice_form.html',students=students,today=date.today().isoformat())
 
 @app.route('/reports/attendance')
-@roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
+@roles_required('Administrator','Proprietor','Accountant','Headteacher','Class Teacher','Subject Teacher','Teacher')
 def attendance_report():
     user=current_user(); class_filter=request.args.get('class_name','').strip(); start_date=request.args.get('start_date','').strip(); end_date=request.args.get('end_date','').strip()
     _sc=class_scope(user)
@@ -942,7 +941,7 @@ def attendance_report():
     return render_template('attendance_report.html',rows=results,classes=[c for c in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall() if _sc is None or c['name'] in _sc],class_filter=class_filter,start_date=start_date,end_date=end_date)
 
 @app.route('/reports/report-cards')
-@roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
+@roles_required('Administrator','Proprietor','Accountant','Headteacher','Class Teacher','Subject Teacher','Teacher')
 def report_cards():
     user=current_user(); class_filter=request.args.get('class_name','').strip(); year=request.args.get('academic_year','').strip(); term=request.args.get('term','').strip()
     _sc=class_scope(user)
@@ -1550,7 +1549,7 @@ def audit_page():
 # same database as students, staff accounts, fees, and audit events. External services are
 # intentionally marked as configuration-dependent and are not simulated.
 MODULES = {
- 'staff': {'label':'Staff & HR','roles':{'Administrator','Proprietor','Headteacher'},'description':'Staff profiles, employment, qualifications, responsibilities and leave records. Payroll calculations require a separately configured payroll policy.','fields':[
+ 'staff': {'label':'Staff & HR','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Staff profiles, employment, qualifications, responsibilities and leave records. Payroll calculations require a separately configured payroll policy.','fields':[
   ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
  'subjects': {'label':'Subjects & Teaching','roles':{'Administrator','Headteacher'},'description':'Subject catalogue and class allocation records.','fields':[
   ('subject_name','Subject name','text',True),('subject_code','Subject code','text',False),('class_name','Class','class',True),('teacher_name','Assigned teacher','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
@@ -1566,19 +1565,19 @@ MODULES = {
   ('applicant_name','Applicant full name','text',True),('date_of_birth','Date of birth','date',False),('requested_class','Requested class','class',True),('guardian_name','Parent or guardian','text',True),('guardian_phone','Guardian phone','text',True),('application_date','Application date','date',True),('application_status','Application status','select:Received|Under review|Accepted|Waitlisted|Rejected|Enrolled',True),('decision_notes','Decision notes','textarea',False)]},
  'calendar': {'label':'School Calendar','roles':{'Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher','Accountant','Librarian','Storekeeper'},'description':'School events, term dates, meetings, holidays and examinations.','fields':[
   ('event_name','Event name','text',True),('event_type','Event type','select:Term date|Examination|Holiday|PTA meeting|Staff meeting|School event|Extracurricular',True),('event_date','Date','date',True),('end_date','End date','date',False),('location','Location','text',False),('details','Details','textarea',False)]},
- 'announcements': {'label':'Announcements','roles':{'Administrator','Proprietor','Headteacher'},'description':'In-app school announcements. SMS and email delivery require configured provider credentials.','fields':[
+ 'announcements': {'label':'Announcements','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'In-app school announcements. SMS and email delivery require configured provider credentials.','fields':[
   ('announcement_title','Title','text',True),('audience','Audience','select:All staff|Teachers|Parents|Students|Specific class',True),('class_name','Class, if applicable','class',False),('publish_date','Publish date','date',True),('message','Message','textarea',True),('announcement_status','Status','select:Draft|Published|Archived',True)]},
  'library': {'label':'Library','roles':{'Administrator','Headteacher','Librarian'},'description':'Book catalogue and issue/return tracking register.','fields':[
   ('book_title','Book title','text',True),('book_code','Book ID / ISBN','text',False),('author','Author','text',False),('category','Category','text',False),('transaction_type','Record type','select:Book registered|Book issued|Book returned|Lost|Damaged',True),('borrower_name','Borrower name','text',False),('borrower_admission_no','Student admission number','text',False),('event_date','Transaction date','date',True),('due_date','Due date','date',False)]},
- 'inventory': {'label':'Inventory & Stores','roles':{'Administrator','Proprietor','Headteacher','Storekeeper'},'description':'Stock and school asset register.','fields':[
+ 'inventory': {'label':'Inventory & Stores','roles':{'Administrator','Proprietor','Accountant','Headteacher','Storekeeper'},'description':'Stock and school asset register.','fields':[
   ('item_name','Item name','text',True),('item_code','Asset / stock code','text',False),('category','Category','text',True),('quantity','Quantity','number',True),('minimum_stock','Low-stock alert level','number',False),('unit','Unit','text',False),('transaction_type','Transaction','select:Stock in|Stock out|Allocated|Damaged|Missing|Stocktake',True),('location','Location / department','text',False),('event_date','Transaction date','date',True),('supplier','Supplier','text',False),('notes','Notes','textarea',False)]},
  'finance': {'label':'Income & Expenditure','roles':{'Administrator','Proprietor','Accountant'},'description':'Record non-fee income and expenditure. This is a register, not a reconciled general ledger or statutory financial statement.','fields':[
   ('transaction_type','Transaction type','select:Income|Expenditure',True),('category','Category','text',True),('description','Description','text',True),('amount_cedis','Amount (GHS)','number',True),('event_date','Transaction date','date',True),('payment_method','Payment method','select:Cash|Bank transfer|MTN MoMo|Telecel Cash|AT Money|Other',True),('reference','Reference','text',False),('notes','Notes','textarea',False)]},
  'procurement': {'label':'Procurement & Suppliers','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Track purchase requests and supplier orders. Supplier payments remain in the financial register.','fields':[
   ('supplier_name','Supplier name','text',True),('request_title','Item or service','text',True),('requested_by','Requested by','text',True),('request_date','Request date','date',True),('amount_cedis','Estimated amount (GHS)','number',False),('approval_status','Approval status','select:Requested|Approved|Rejected|Ordered|Received|Cancelled',True),('purchase_order','Purchase order reference','text',False),('notes','Notes','textarea',False)]},
- 'transport': {'label':'Transport','roles':{'Administrator','Proprietor','Headteacher'},'description':'Vehicle, route, driver and student transport assignment register.','fields':[
+ 'transport': {'label':'Transport','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Vehicle, route, driver and student transport assignment register.','fields':[
   ('vehicle_registration','Vehicle registration','text',True),('vehicle_type','Vehicle type','text',False),('driver_name','Driver','text',False),('route_name','Route','text',True),('stop_name','Stop','text',False),('student_id','Student, if assigned','student',False),('event_date','Effective date','date',True),('transport_status','Status','select:Active|Maintenance|Inactive',True),('notes','Notes','textarea',False)]},
- 'boarding': {'label':'Boarding & Dormitory','roles':{'Administrator','Proprietor','Headteacher'},'description':'Optional boarding register. Use only if the school operates boarding facilities.','fields':[
+ 'boarding': {'label':'Boarding & Dormitory','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Optional boarding register. Use only if the school operates boarding facilities.','fields':[
   ('student_id','Student','student',True),('dormitory','Dormitory','text',True),('room','Room','text',True),('bed','Bed','text',False),('event_date','Allocation date','date',True),('boarding_status','Status','select:Allocated|Moved|Checked out',True),('notes','Notes','textarea',False)]},
  'welfare': {'label':'Student Welfare & Safeguarding','roles':{'Administrator','Headteacher'},'description':'Restricted welfare register. Enter only necessary information. Access is limited to the designated safeguarding roles.','fields':[
   ('student_id','Student','student',True),('event_date','Incident date','date',True),('case_type','Case type','select:Welfare|Discipline|Safeguarding|Referral',True),('priority','Priority','select:Low|Medium|High|Urgent',True),('summary','Restricted summary','textarea',True),('follow_up','Follow-up action','textarea',False),('case_status','Case status','select:Open|Under review|Referred|Closed',True)]},
@@ -1893,7 +1892,7 @@ SSNIT_EMPLOYER_RATE = float(os.environ.get('SSNIT_EMPLOYER_RATE', '13'))       #
 LIBRARY_FINE_PER_DAY = float(os.environ.get('LIBRARY_FINE_PER_DAY', '0.50'))   # GHS per overdue day
 DEFAULT_GRADE_SCALE = [(80.0,'A','Excellent'),(70.0,'B','Very good'),(60.0,'C','Good'),(50.0,'D','Satisfactory'),(40.0,'E','Pass'),(0.0,'F','Fail')]
 FINANCE_VIEW_ROLES = ('Administrator','Accountant','Proprietor')
-LEADERSHIP_ROLES = ('Administrator','Proprietor','Headteacher')
+LEADERSHIP_ROLES = ('Administrator','Proprietor','Accountant','Headteacher')
 
 MODULES['leave'] = {'label':'Staff Leave','roles':{'Administrator','Headteacher'},
   'description':'Leave requests and decisions. Working days are counted Monday to Friday. The yearly annual-leave entitlement is set by LEAVE_ANNUAL_DAYS (default 15); confirm it against the school policy.',
@@ -1922,7 +1921,7 @@ MODULES['conduct'] = {'label':'Conduct & Character','roles':{'Administrator','He
   'description':"Each pupil's conduct and character for a term, printed on the report sheet.",
   'fields':[('student_id','Student','student',True),('class_name','Class','class',True),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),
   ('conduct','Conduct / character','text',True)]}
-LAB_ROLES={'Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher'}
+LAB_ROLES={'Administrator','Proprietor','Accountant','Headteacher','Class Teacher','Subject Teacher','Teacher'}
 MODULES['lab-computers'] = {'label':'Computer Lab: Computers','roles':LAB_ROLES,
   'description':'Every computer and device in the computer laboratory: where it sits, what it is, and whether it works. Update the condition after each check or repair.',
   'fields':[('asset_tag','Asset tag / number','text',True),('computer_name','Computer name or label','text',False),('seat','Seat / station','text',False),
@@ -2293,7 +2292,7 @@ def computer_lab():
                            recent=sessions[:8],sessions_month=len(this_month),pupils_month=pupils,by_class=sorted(by_class.items()),month_label=date.today().strftime('%B %Y'))
 
 # -- ID cards (students and staff) --------------------------------------------------------------------------
-ID_CARD_ROLES=('Administrator','Headteacher','Admissions Officer','Proprietor')
+ID_CARD_ROLES=('Administrator','Headteacher','Admissions Officer','Proprietor', 'Accountant')
 
 def _card_validity(today=None):
     """Cards run to the end of the school year: 31 July."""
@@ -2352,7 +2351,7 @@ def student_id_cards():
                            back_url=url_for('students'),classes=_class_options(),class_id=class_id,batch='students')
 
 @app.route('/id-cards/staff')
-@roles_required('Administrator','Proprietor','Headteacher')
+@roles_required('Administrator','Proprietor','Accountant','Headteacher')
 def staff_id_cards():
     rid=request.args.get('record_id','')
     rows=[r for r in _records('staff') if (not rid.isdigit() or r['id']==int(rid)) and r['payload'].get('employment_status')!='Separated']
@@ -2498,7 +2497,7 @@ def _sheet_terms(student_id):
 
 # -- transcripts -----------------------------------------------------------------------------------------
 @app.route('/students/<int:student_id>/transcript')
-@roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
+@roles_required('Administrator','Proprietor','Accountant','Headteacher','Class Teacher','Subject Teacher','Teacher')
 def transcript(student_id):
     """The pupil's report sheet, laid out like the school's printed sheet. One term, or every term with results."""
     s = db().execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?', (student_id,)).fetchone()
@@ -2522,7 +2521,7 @@ def transcript(student_id):
     return render_template('transcript.html', student=s, sheets=sheets, available=available, choice=choice or ('|'.join(periods[0]) if periods else ''))
 
 @app.route('/reports/report-sheets')
-@roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
+@roles_required('Administrator','Proprietor','Accountant','Headteacher','Class Teacher','Subject Teacher','Teacher')
 def report_sheets():
     """Report sheets for every active pupil in one class, for printing together."""
     class_name = request.args.get('class_name', '').strip(); year = request.args.get('academic_year', '').strip(); term = request.args.get('term', '').strip()
@@ -2573,7 +2572,7 @@ def overdue_notice(record_id):
 
 # -- absence alerts --------------------------------------------------------------------------------------
 @app.route('/reports/absence-alerts')
-@roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
+@roles_required('Administrator','Proprietor','Accountant','Headteacher','Class Teacher','Subject Teacher','Teacher')
 def absence_alerts():
     try: days = int(request.args.get('days', '14')); minimum = int(request.args.get('minimum', '3'))
     except ValueError: abort(400)
@@ -2700,7 +2699,7 @@ def restore_backup():
 # ======================================================================================================
 
 MAX_MESSAGE_RECIPIENTS = 500
-COMMS_ROLES = ('Administrator', 'Headteacher', 'Proprietor')
+COMMS_ROLES = ('Administrator', 'Headteacher', 'Proprietor', 'Accountant')
 PLACEHOLDERS = ('student', 'guardian', 'class', 'balance', 'school')
 MOMO_PENDING = ('Initiating', 'Pending', 'OTP needed')
 
@@ -2836,7 +2835,7 @@ def message_log_page():
 
 
 @app.route('/reports/absence-alerts/<int:student_id>/sms', methods=['POST'])
-@roles_required('Administrator', 'Proprietor', 'Headteacher', 'Class Teacher', 'Subject Teacher', 'Teacher')
+@roles_required('Administrator', 'Proprietor', 'Accountant', 'Headteacher', 'Class Teacher', 'Subject Teacher', 'Teacher')
 def absence_sms(student_id):
     s = db().execute("SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=? AND s.status='Active'", (student_id,)).fetchone()
     if not s: abort(404)

@@ -72,7 +72,8 @@ self.addEventListener('install', event => {
 });
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('kg-static-') && k !== STATIC || k.startsWith('school-static-')).map(k => caches.delete(k))))
-    .then(() => self.clients.claim()));
+    .then(() => self.clients.claim())
+    .then(() => whoAmI()).then(user => { if (user !== undefined) warm(['/'], user); }));   // get the device ready straight away
 });
 
 function savedPage(back) {
@@ -119,6 +120,8 @@ self.addEventListener('fetch', event => {
         if (user) {
           await put('meta', Number(user), 'user');
           if (response.ok && response.headers.get('X-KG-Offline') === 'keep') await keepPage(user, request.url, response);
+          const w = await getMeta('warmed');
+          if (!w || w.user !== Number(user) || Date.now() - w.at > FRESH) warm(['/'], Number(user));   // no page script needed
         }
         if (url.pathname === '/login') flush();
         return response;
@@ -127,16 +130,19 @@ self.addEventListener('fetch', event => {
         const cache = user !== undefined && await caches.open('kg-pages-u' + user);
         const plain = new URL(request.url); plain.hash = '';
         const hit = cache && (await cache.match(plain.href, { ignoreVary: true }) || await cache.match(request, { ignoreVary: true }));
-        return hit || caches.match(OFFLINE_URL);
+        if (hit) return hit.redirected ? new Response(await hit.blob(), { status: hit.status, headers: hit.headers }) : hit;
+        return caches.match(OFFLINE_URL);
       }
     })());
     return;
   }
   if (url.pathname.startsWith('/static/')) {
+    const code = /\.(js|css)$/.test(url.pathname);
     event.respondWith(caches.open(STATIC).then(async cache => {
-      const cached = await cache.match(request);
-      const network = fetch(request).then(response => { if (response.ok && response.type === 'basic') cache.put(request, response.clone()); return response; }).catch(() => cached);
-      return cached || network;
+      const cached = await cache.match(request, { ignoreSearch: code });
+      const network = fetch(request).then(response => { if (response.ok && response.type === 'basic') cache.put(request, response.clone()); return response; });
+      if (code) return network.catch(() => cached || Response.error());   // newest code when online, saved copy offline
+      return cached || network.catch(() => cached);
     }));
   }
 });
@@ -144,7 +150,8 @@ self.addEventListener('fetch', event => {
 // A page reached through a redirect (for example the start address '/' -> '/dashboard') cannot be replayed as-is,
 // so store a clean copy under both the address asked for and the final address.
 async function keepPage(user, askedUrl, response) {
-  const copy = new Response(await response.clone().blob(), { status: response.status, statusText: response.statusText, headers: response.headers });
+  const headers = new Headers(response.headers); headers.set('X-KG-Saved', String(Date.now()));
+  const copy = new Response(await response.clone().blob(), { status: response.status, statusText: response.statusText, headers });
   const cache = await caches.open('kg-pages-u' + user);
   const strip = u => { const x = new URL(u); x.hash = ''; return x.href; };
   await cache.put(strip(askedUrl), copy.clone());
@@ -152,39 +159,62 @@ async function keepPage(user, askedUrl, response) {
 }
 
 // Download the person's pages in the background, so the whole menu works offline without visiting each page first.
+// Resumable: a page saved in the last 20 minutes is skipped, so an interrupted download (phone locked, slow network)
+// carries on where it stopped the next time a page opens. Progress is reported to open pages.
+const FRESH = 20 * 60 * 1000;
 let warming = null;
 async function warm(urls, user) {
   if (warming) return warming;
   warming = (async () => {
-    const last = await getMeta('warmed');
-    if (last && last.user === user && Date.now() - last.at < 20 * 60 * 1000) return;
     const seen = new Set(), queue = [];
     const add = u => { try { const x = new URL(u, self.location.origin); x.hash = '';
       if (x.origin !== self.location.origin || NO_WARM.some(p => x.pathname.startsWith(p)) || /\.(csv|xlsx|pdf|sql|png|jpe?g)$/i.test(x.pathname)) return;
       if (!seen.has(x.href)) { seen.add(x.href); queue.push(x.href); } } catch (e) {} };
     urls.forEach(add);
     const cache = await caches.open('kg-pages-u' + user);
-    let done = 0;
-    while (queue.length && done < 700) {
-      const batch = queue.splice(0, 3);
+    let done = 0, saved = 0, stopped = false;
+    const report = finished => notify({ kg: 'warm', done, total: seen.size, saved, finished });
+    while (queue.length && done < 900 && !stopped) {
+      const batch = queue.splice(0, 4);
       await Promise.all(batch.map(async url => {
         try {
+          const old = await cache.match(url, { ignoreVary: true });
+          const path = new URL(url).pathname, follow = path === '/students' || path === '/fees/new';
+          if (old && !old.redirected && Date.now() - Number(old.headers.get('X-KG-Saved') || 0) < FRESH && !follow && path !== '/') { done++; return; }
           const r = await fetch(url, { credentials: 'same-origin', headers: { 'X-KG-Prefetch': '1' }, redirect: 'follow' });
-          if (r.headers.get('X-KG-User') !== String(user)) return;     // signed out meanwhile: stop keeping pages
+          if (r.headers.get('X-KG-User') !== String(user)) { stopped = true; return; }   // signed out meanwhile
           if (r.ok && r.headers.get('X-KG-Offline') === 'keep') {
-            await keepPage(user, url, r); done++;
-            const path = new URL(url).pathname;
-            if (path === '/students' || path === '/fees/new') {         // follow pupil profiles and payment forms one level down
+            await keepPage(user, url, r); saved++;
+            if (path === '/') {                                             // the home page carries the person's menu
+              const html = await r.clone().text(), menu = (html.split('data-pn-drawer')[1] || '').split('</nav>')[0];
+              for (const m of menu.matchAll(/href="(\/[^"#]*)"/g)) {
+                add(m[1].replace(/&amp;/g, '&'));
+                const mod = m[1].match(/^\/modules\/([a-z0-9-]+)$/); if (mod) add('/modules/' + mod[1] + '/new');
+              }
+              ['/students/new', '/fees/new', '/change-password'].forEach(add);
+            }
+            if (follow) {                                                  // pupil profiles and payment forms, one level down
               const html = await r.clone().text();
               for (const m of html.matchAll(/href="(\/(?:students\/\d+|fees\/new\/\d+))"/g)) add(m[1]);
             }
           }
-        } catch (e) {}
+        } catch (e) { stopped = !navigator.onLine; }
+        done++;
       }));
+      if (done % 12 < 4) report(false);
     }
-    await put('meta', { user, at: Date.now(), pages: done }, 'warmed');
+    if (!stopped) await put('meta', { user, at: Date.now(), pages: seen.size }, 'warmed');
+    report(!stopped);
   })().finally(() => { warming = null; });
   return warming;
+}
+
+// Who is signed in on this device: remembered from page responses, otherwise asked from the server.
+async function whoAmI() {
+  const known = await getMeta('user'); if (known !== undefined) return known;
+  try { const r = await fetch('/sync/token', { credentials: 'same-origin', cache: 'no-store' });
+    if (r.ok) { const j = await r.json(); await put('meta', j.user, 'user'); return j.user; } } catch (e) {}
+  return undefined;
 }
 
 let flushing = null;
@@ -226,7 +256,7 @@ self.addEventListener('sync', event => { if (event.tag === 'kg-sync') event.wait
 self.addEventListener('message', event => {
   const m = event.data || {};
   if (m.kg === 'flush') event.waitUntil(flush());
-  else if (m.kg === 'warm') event.waitUntil(getMeta('user').then(u => u !== undefined && warm(m.urls || [], u)));
+  else if (m.kg === 'warm') event.waitUntil(whoAmI().then(u => u !== undefined && warm(['/'].concat(m.urls || []), u)));
   else if (m.kg === 'status') event.waitUntil(status());
   else if (m.kg === 'dismiss') event.waitUntil(del('failed', m.id).then(() => status()));
   else if (m.kg === 'logout') event.waitUntil((async () => {
@@ -240,7 +270,7 @@ self.addEventListener('message', event => {
 
 def _asset_version(static_dir: Path) -> str:
     digest = hashlib.sha256()
-    for name in ('style.css', 'app.js'):
+    for name in ('style.css', 'app.js', 'phone-nav.css', 'phone-nav.js', 'phone.css'):
         path = static_dir / name
         if path.exists():
             digest.update(path.read_bytes())
@@ -259,7 +289,8 @@ def register_pwa(app, *, name, short_name, theme, background, description):
             {'src': '/static/icons/icon-maskable-512.png', 'sizes': '512x512', 'type': 'image/png', 'purpose': 'maskable'},
         ],
     }
-    precache = ['/offline', '/static/style.css', '/static/app.js'] + [i['src'] for i in manifest['icons']]
+    code_files = [f for f in ('style.css', 'app.js', 'phone-nav.css', 'phone-nav.js', 'phone.css') if (static_dir / f).exists()]
+    precache = ['/offline'] + ['/static/' + f for f in code_files] + [i['src'] for i in manifest['icons']]
     worker = SERVICE_WORKER.replace('__VERSION__', _asset_version(static_dir)).replace('__PRECACHE__', json.dumps(precache))
     manifest_json = json.dumps(manifest, indent=2)
 

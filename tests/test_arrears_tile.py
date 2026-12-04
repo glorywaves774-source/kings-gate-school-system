@@ -26,4 +26,4 @@ def test_accountant_sees_fee_tiles_on_fees_page():
     ag = Agent('at_acct')
     page = ag.get('/fees').get_data(as_text=True)
     assert 'Fee arrears' in page and 'Fees collected' in page and '/fees/arrears' in page
-    assert ag.get('/dashboard').status_code == 403   # dashboard stays closed to Accountants
+    assert ag.get('/dashboard').status_code == 200 and 'Fee arrears' in ag.get('/dashboard').get_data(as_text=True)   # Accountant has Proprietor-level access
