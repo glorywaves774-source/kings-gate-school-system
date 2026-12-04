@@ -354,3 +354,5 @@ th,td{padding-left:12px;padding-right:12px}
   .idc-pair{flex-wrap:nowrap;gap:4mm;break-inside:avoid;page-break-inside:avoid}
   .idc{box-shadow:none;border:.2mm solid #999}
 }
+.stat-grid.lab-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1150px){.stat-grid.lab-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

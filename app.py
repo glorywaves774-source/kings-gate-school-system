@@ -1586,7 +1586,7 @@ MODULES = {
   ('document_title','Document title','text',True),('document_category','Category','select:Student|Staff|School|Finance|Policy|Other',True),('related_person','Related student or staff','text',False),('document_reference','Secure storage reference','text',False),('event_date','Document date','date',False),('access_level','Access level','select:Restricted|Staff only|Management',True),('notes','Notes','textarea',False)]},
 }
 MODULES['staff']['roles'].update({'Administrator'})
-CLASS_SCOPED_KEYS={'attendance','assessments','timetable','conduct'}
+CLASS_SCOPED_KEYS={'attendance','assessments','timetable','conduct','lab-sessions'}
 for _k in ('attendance','assessments','timetable'): MODULES[_k]['class_scoped']=True
 # Records module route and helpers
 def _module_allowed(key):
@@ -1723,7 +1723,7 @@ def _save_module_record(key, record_id=None):
                 raise ValueError('The selected student is outside your classes.')
     event_date=payload.get('event_date') or payload.get('application_date') or payload.get('publish_date') or payload.get('request_date')
     amount=payload.get('amount_cedis')
-    status=payload.get('attendance_status') or payload.get('application_status') or payload.get('announcement_status') or payload.get('approval_status') or payload.get('employment_status') or payload.get('boarding_status') or payload.get('transport_status') or payload.get('case_status') or payload.get('transaction_type') or payload.get('leave_status') or payload.get('payroll_status') or payload.get('refund_status') or payload.get('scholarship_status') or payload.get('term_status') or 'Recorded'
+    status=payload.get('condition') or payload.get('attendance_status') or payload.get('application_status') or payload.get('announcement_status') or payload.get('approval_status') or payload.get('employment_status') or payload.get('boarding_status') or payload.get('transport_status') or payload.get('case_status') or payload.get('transaction_type') or payload.get('leave_status') or payload.get('payroll_status') or payload.get('refund_status') or payload.get('scholarship_status') or payload.get('term_status') or 'Recorded'
     old_status=None
     if record_id:
         old=db().execute('SELECT id,status FROM school_records WHERE id=? AND module_key=?',(record_id,key)).fetchone()
@@ -1920,6 +1920,19 @@ MODULES['conduct'] = {'label':'Conduct & Character','roles':{'Administrator','He
   'description':"Each pupil's conduct and character for a term, printed on the report sheet.",
   'fields':[('student_id','Student','student',True),('class_name','Class','class',True),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),
   ('conduct','Conduct / character','text',True)]}
+LAB_ROLES={'Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher'}
+MODULES['lab-computers'] = {'label':'Computer Lab: Computers','roles':LAB_ROLES,
+  'description':'Every computer and device in the computer laboratory: where it sits, what it is, and whether it works. Update the condition after each check or repair.',
+  'fields':[('asset_tag','Asset tag / number','text',True),('computer_name','Computer name or label','text',False),('seat','Seat / station','text',False),
+  ('device_type','Device type','select:Desktop|Laptop|Tablet|Printer|Projector|Network device|Other',True),('brand_model','Brand and model','text',False),
+  ('specs','Specifications (processor, memory, storage)','text',False),('operating_system','Operating system','text',False),
+  ('condition','Condition','select:Working|Needs attention|Faulty|Under repair|Retired',True),('date_acquired','Date acquired','date',False),
+  ('event_date','Last checked or serviced','date',False),('notes','Notes (faults, repairs, software)','textarea',False)]}
+MODULES['lab-sessions'] = {'label':'Computer Lab: Sessions','roles':LAB_ROLES,'class_scoped':True,
+  'description':'Each class visit to the computer laboratory: when, who taught, what was covered and any problems.',
+  'fields':[('class_name','Class','class',True),('event_date','Date','date',True),('start_time','Start time (HH:MM)','text',False),('end_time','End time (HH:MM)','text',False),
+  ('teacher_name','Teacher','text',True),('topic','Topic / activity','text',True),('pupils_present','Pupils present','number',False),
+  ('computers_used','Computers used','number',False),('issues','Problems or faults noticed','textarea',False)]}
 MODULES['grading'] = {'label':'Grading Scale','roles':{'Administrator','Headteacher'},
   'description':'The grading scale used on report cards and transcripts. Add one record per grade. If none are added, the default bands are used (A 80, B 70, C 60, D 50, E 40, F below 40).',
   'fields':[('grade','Grade (for example A)','text',True),('min_percent','Lowest percentage for this grade','number',True),('remark','Remark (for example Excellent)','text',False)]}
@@ -2074,7 +2087,9 @@ def _v3_validate(key, payload, record_id):
             if abs(_num(p.get('min_percent')) - value) < 1e-9: raise ValueError('Another grade already starts at that percentage.')
 
 def _v3_title(key, p):
-    return {'conduct': lambda: f"{p.get('academic_year','')} · {p.get('term','')} · {p.get('conduct','')}",
+    return {'lab-computers': lambda: ' · '.join(x for x in (p.get('asset_tag',''), p.get('computer_name',''), p.get('device_type','')) if x),
+            'lab-sessions': lambda: f"{p.get('class_name','')} · {p.get('topic','')}",
+            'conduct': lambda: f"{p.get('academic_year','')} · {p.get('term','')} · {p.get('conduct','')}",
             'leave': lambda: f"{p.get('staff_name','')} · {p.get('leave_type','')} leave",
             'payroll': lambda: f"{p.get('staff_name','')} · {p.get('pay_month','')}",
             'fee-structure': lambda: f"{p.get('item_name','')} · {p.get('class_name','')} {p.get('term','')}",
@@ -2253,6 +2268,27 @@ def cashbook():
             balance = round(balance + e[3] - e[4], 2); rows.append({'date': e[0], 'kind': e[1], 'text': e[2], 'money_in': e[3], 'money_out': e[4], 'balance': balance})
     totals = {'in': round(sum(r['money_in'] for r in rows), 2), 'out': round(sum(r['money_out'] for r in rows), 2)}
     return render_template('cashbook.html', rows=rows, opening=opening, closing=balance, totals=totals, start=start, end=end)
+
+# -- computer laboratory overview --------------------------------------------------------------------------
+@app.route('/computer-lab')
+@roles_required(*sorted(LAB_ROLES))
+def computer_lab():
+    devices=_records('lab-computers')
+    conditions=['Working','Needs attention','Faulty','Under repair','Retired']
+    counts={c:0 for c in conditions}
+    for d in devices: counts[d['payload'].get('condition','Working')]=counts.get(d['payload'].get('condition','Working'),0)+1
+    in_use=len(devices)-counts.get('Retired',0)
+    attention=[d for d in devices if d['payload'].get('condition') in ('Needs attention','Faulty','Under repair')]
+    sc=class_scope(current_user())
+    sessions=[r for r in _records('lab-sessions') if sc is None or r['payload'].get('class_name') in sc]
+    sessions.sort(key=lambda r:(r['payload'].get('event_date',''),r['payload'].get('start_time','')),reverse=True)
+    month=date.today().strftime('%Y-%m')
+    this_month=[r for r in sessions if (r['payload'].get('event_date') or '').startswith(month)]
+    pupils=int(sum(_num(r['payload'].get('pupils_present')) for r in this_month))
+    by_class={}
+    for r in this_month: by_class[r['payload'].get('class_name','')]=by_class.get(r['payload'].get('class_name',''),0)+1
+    return render_template('computer_lab.html',counts=counts,conditions=conditions,total=len(devices),in_use=in_use,attention=attention,
+                           recent=sessions[:8],sessions_month=len(this_month),pupils_month=pupils,by_class=sorted(by_class.items()),month_label=date.today().strftime('%B %Y'))
 
 # -- ID cards (students and staff) --------------------------------------------------------------------------
 ID_CARD_ROLES=('Administrator','Headteacher','Admissions Officer','Proprietor')
