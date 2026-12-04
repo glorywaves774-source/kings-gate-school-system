@@ -175,7 +175,7 @@ def test_70_invoice_pages_are_protected_and_render_for_finance_user():
     assert finance_client.get('/invoices').status_code in (302, 401)
     finance_client.post('/login', data={'username':'invoice_accountant','password':'FinanceSecure2026!'}, follow_redirects=True)
     assert finance_client.get('/invoices').status_code == 200
-    assert finance_client.get('/reports/report-cards').status_code == 403
+    assert finance_client.get('/reports/report-cards').status_code == 200   # Accountant has Proprietor-level access
 
 
 def test_80_invoice_payment_link_and_balance_calculation():

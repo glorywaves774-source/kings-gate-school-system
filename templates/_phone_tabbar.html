@@ -14,7 +14,7 @@
  'cal':'<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
  'adm':'<circle cx="10" cy="8" r="4"/><path d="M3 21c0-4 3-6.5 7-6.5M18 14v7M14.5 17.5h7"/>'} %}
 {% if r in ['Parent/Guardian','Student'] %}{% set tabs = [('portal','My portal','home',url_for('portal'))] %}
-{% elif r == 'Accountant' %}{% set tabs = [('fees','Fees','fees',url_for('fees_directory')),('pay','Pay','pay',url_for('fee_student_select')),('inv','Invoices','invoice',url_for('invoices')),('arr','Arrears','arrears',url_for('fees_arrears'))] %}
+{% elif r == 'Accountant' %}{% set tabs = [('home','Home','home',url_for('dashboard')),('students','Pupils','students',url_for('students')),('fees','Fees','fees',url_for('fees_directory')),('pay','Pay','pay',url_for('fee_student_select'))] %}
 {% elif r in ['Class Teacher','Subject Teacher','Teacher'] %}{% set tabs = [('home','Home','home',url_for('dashboard')),('students','Pupils','students',url_for('students')),('att','Register','att',url_for('module_list',key='attendance')),('marks','Marks','marks',url_for('module_list',key='assessments'))] %}
 {% elif r == 'Admissions Officer' %}{% set tabs = [('home','Home','home',url_for('dashboard')),('students','Pupils','students',url_for('students')),('adm','Admissions','adm',url_for('module_list',key='admissions'))] %}
 {% elif r == 'Librarian' %}{% set tabs = [('lib','Library','book',url_for('module_list',key='library')),('od','Overdue','arrears',url_for('library_overdue')),('cal','Calendar','cal',url_for('module_list',key='calendar'))] %}

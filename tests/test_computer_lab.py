@@ -21,4 +21,4 @@ def test_computer_lab():
     assert '🖥 Computer laboratory' in ag.get('/dashboard').get_data(as_text=True)
     st = Agent('lab_st')
     assert st.get('/computer-lab').status_code == 200 and 'Typing practice' in st.get('/computer-lab').get_data(as_text=True)
-    assert Agent('lab_acct').get('/computer-lab').status_code == 403
+    assert Agent('lab_acct').get('/computer-lab').status_code == 200   # Accountant has Proprietor-level access

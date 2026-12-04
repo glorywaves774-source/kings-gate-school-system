@@ -14,7 +14,7 @@ def test_phone_navigation_markup_by_role():
     assert 'data-pn-drawer' in page and 'data-pn-main' in page and 'class="pn-open-btn"' in page and 'class="pn-tabbar"' in page
     assert 'phone-nav.js' in page and 'phone.css' in page and '<span>Pupils</span>' in page
     acct = Agent('ph_acct').get('/fees').get_data(as_text=True)
-    assert '<span>Invoices</span>' in acct and '<span>Arrears</span>' in acct and '<span>Pupils</span>' not in acct
+    assert '<span>Pay</span>' in acct and '<span>Fees</span>' in acct and '<span>Home</span>' in acct
 
 
 def test_phone_styles_only_apply_at_phone_width():

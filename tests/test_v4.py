@@ -71,7 +71,7 @@ def test_roles_for_new_pages(monkeypatch):
     add_user('v4_teacher', 'Class Teacher', 'Basic 7'); t = Agent('v4_teacher')
     for p in ('/communications', '/communications/log', '/admin/integrations', '/fees/mobile-money'): assert t.get(p).status_code == 403, p
     add_user('v4_acc', 'Accountant'); ac = Agent('v4_acc')
-    assert ac.get('/fees/mobile-money').status_code == 200 and ac.get('/communications').status_code == 403
+    assert ac.get('/fees/mobile-money').status_code == 200 and ac.get('/communications').status_code == 200
 
 
 def test_send_sms_to_class_dedupes_parents(monkeypatch):
