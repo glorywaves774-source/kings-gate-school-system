@@ -1421,6 +1421,7 @@ MODULES = {
   ('document_title','Document title','text',True),('document_category','Category','select:Student|Staff|School|Finance|Policy|Other',True),('related_person','Related student or staff','text',False),('document_reference','Secure storage reference','text',False),('event_date','Document date','date',False),('access_level','Access level','select:Restricted|Staff only|Management',True),('notes','Notes','textarea',False)]},
 }
 MODULES['staff']['roles'].update({'Administrator'})
+CLASS_SCOPED_KEYS={'attendance','assessments','timetable','conduct'}
 for _k in ('attendance','assessments','timetable'): MODULES[_k]['class_scoped']=True
 # Records module route and helpers
 def _module_allowed(key):
@@ -1429,7 +1430,7 @@ def _module_allowed(key):
     role = current_user()['role']
     if role not in cfg['roles']:
         abort(403)
-    if role in TEACHER_ROLES and key in {'attendance','assessments','timetable'}:
+    if role in TEACHER_ROLES and key in CLASS_SCOPED_KEYS:
         if not class_scope(current_user()): abort(403)
     return cfg
 
@@ -1438,7 +1439,7 @@ def _module_rows(key):
     user = current_user()
     sql = 'SELECT r.*,s.admission_no,s.first_name,s.last_name FROM school_records r LEFT JOIN students s ON s.id=r.student_id WHERE r.module_key=?'
     args = [key]
-    if user['role'] in TEACHER_ROLES and key in {'attendance','assessments','timetable'}:
+    if user['role'] in TEACHER_ROLES and key in CLASS_SCOPED_KEYS:
         _sc=class_scope(user); sql += f' AND r.class_name IN {_in(_sc)}'; args += _sc
     if key in {'welfare','health'} and user['role'] not in {'Administrator','Headteacher'}:
         abort(403)
@@ -1546,7 +1547,7 @@ def _save_module_record(key, record_id=None):
         row=db().execute('SELECT c.name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?',(student_id,)).fetchone()
         if not row or row['name'] != class_name:
             raise ValueError('The selected student must belong to the selected class.')
-    if current_user()['role'] in TEACHER_ROLES and key in {'attendance','assessments','timetable'}:
+    if current_user()['role'] in TEACHER_ROLES and key in CLASS_SCOPED_KEYS:
         _sc=class_scope(current_user())
         if class_name not in _sc:
             raise ValueError('Your account is limited to its own classes.')
@@ -1672,7 +1673,7 @@ def module_edit(key,record_id):
     cfg=_module_allowed(key)
     row=db().execute('SELECT * FROM school_records WHERE id=? AND module_key=?',(record_id,key)).fetchone()
     if not row: abort(404)
-    if current_user()['role'] in TEACHER_ROLES and key in {'attendance','assessments','timetable'} and row['class_name'] not in class_scope(current_user()):
+    if current_user()['role'] in TEACHER_ROLES and key in CLASS_SCOPED_KEYS and row['class_name'] not in class_scope(current_user()):
         abort(403)
     if request.method=='POST':
         try:
@@ -1736,7 +1737,12 @@ MODULES['refunds'] = {'label':'Refunds','roles':{'Administrator','Proprietor','A
   ('refund_method','Method','select:Cash|Bank transfer|MTN MoMo|Telecel Cash|AT Money|Cheque',True),('refund_status','Status','select:Pending|Approved|Paid|Rejected',True)]}
 MODULES['terms'] = {'label':'Academic Terms','roles':{'Administrator','Headteacher'},
   'description':'Academic years and terms. The term marked Current is used as the default on report cards.',
-  'fields':[('academic_year','Academic year (for example 2026/2027)','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),('start_date','Start date','date',True),('end_date','End date','date',True),('term_status','Status','select:Upcoming|Current|Closed',True)]}
+  'fields':[('academic_year','Academic year (for example 2026/2027)','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),('start_date','Start date','date',True),('end_date','End date','date',True),('term_status','Status','select:Upcoming|Current|Closed',True),
+  ('requirements','Next term requirements, shown on report sheets (one item per line)','textarea',False)]}
+MODULES['conduct'] = {'label':'Conduct & Character','roles':{'Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher'},'class_scoped':True,
+  'description':"Each pupil's conduct and character for a term, printed on the report sheet.",
+  'fields':[('student_id','Student','student',True),('class_name','Class','class',True),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),
+  ('conduct','Conduct / character','text',True)]}
 MODULES['grading'] = {'label':'Grading Scale','roles':{'Administrator','Headteacher'},
   'description':'The grading scale used on report cards and transcripts. Add one record per grade. If none are added, the default bands are used (A 80, B 70, C 60, D 50, E 40, F below 40).',
   'fields':[('grade','Grade (for example A)','text',True),('min_percent','Lowest percentage for this grade','number',True),('remark','Remark (for example Excellent)','text',False)]}
@@ -1891,7 +1897,8 @@ def _v3_validate(key, payload, record_id):
             if abs(_num(p.get('min_percent')) - value) < 1e-9: raise ValueError('Another grade already starts at that percentage.')
 
 def _v3_title(key, p):
-    return {'leave': lambda: f"{p.get('staff_name','')} · {p.get('leave_type','')} leave",
+    return {'conduct': lambda: f"{p.get('academic_year','')} · {p.get('term','')} · {p.get('conduct','')}",
+            'leave': lambda: f"{p.get('staff_name','')} · {p.get('leave_type','')} leave",
             'payroll': lambda: f"{p.get('staff_name','')} · {p.get('pay_month','')}",
             'fee-structure': lambda: f"{p.get('item_name','')} · {p.get('class_name','')} {p.get('term','')}",
             'scholarships': lambda: f"Scholarship · {p.get('discount_value','')}{'%' if p.get('discount_type')=='Percentage' else ' GHS'}",
@@ -2070,29 +2077,177 @@ def cashbook():
     totals = {'in': round(sum(r['money_in'] for r in rows), 2), 'out': round(sum(r['money_out'] for r in rows), 2)}
     return render_template('cashbook.html', rows=rows, opening=opening, closing=balance, totals=totals, start=start, end=end)
 
+# -- pupil's report sheet (matches the school's printed report sheet) ----------------------------------------
+TERM_WORDS={'Term 1':'FIRST','Term 2':'SECOND','Term 3':'THIRD'}
+# Each school level prints its own version of the sheet: heading, phone numbers, motto line, fees note and default subjects.
+_STD_TEL='0244648071 / 0544154300.'
+SHEET_LEVELS={
+  'NURSERY':{'label':'NURSERY','tel':'0244648071 / 0209366569.','motto':'MOTTO: EDUCATION IS THE KEY TO DEV.','note':False,'term_suffix':' TERM','class_in_brackets':True,
+             'subjects':['Object Identification','Picture Reading','Number Work','Art and Creativity','Music and Movement','Colour Identification','Nature and Safety','Poems/Jingles','Helpfulness','Toilet Habits']},
+  'KG LEVEL':{'label':'KG LEVEL','tel':_STD_TEL,'motto':'','note':True,'term_suffix':'','class_in_brackets':False,'subjects':['Literacy','Numeracy','Creative Arts']},
+  'LOWER PRIMARY':{'label':'LOWER PRIMARY','tel':_STD_TEL,'motto':'','note':True,'term_suffix':'','class_in_brackets':False,
+                   'subjects':['Literacy','Numeracy','Natural Science','RME','Creative Arts','History']},
+  'UPPER PRIMARY':{'label':'UPPER PRIMARY','tel':_STD_TEL,'motto':'','note':True,'term_suffix':'','class_in_brackets':False,
+                   'subjects':['Literacy','Numeracy','Integrated Science','Computing','R.M.E','Creative Arts','History','French']},
+  'J.H.S':{'label':'J.H.S','tel':_STD_TEL,'motto':'','note':True,'term_suffix':'','class_in_brackets':False,
+           'subjects':['English Language','Mathematics','Integrated Science','Computing','Religious and Moral Education','Career Technology','Creative Art Design','Social Studies','French']},
+}
+_PLAIN_SHEET={'label':'','tel':_STD_TEL,'motto':'','note':True,'term_suffix':'','class_in_brackets':False,'subjects':[]}
+
+def sheet_level(class_name):
+    n=(class_name or '').strip().lower()
+    if n.startswith(('creche','nursery')): return 'NURSERY'
+    if n.startswith(('kindergarten','kg')): return 'KG LEVEL'
+    m=re.match(r'(primary|basic|class)\s*(\d)',n)
+    if m: return 'LOWER PRIMARY' if int(m.group(2))<=3 else 'UPPER PRIMARY'
+    if n.startswith(('jhs','j.h.s')): return 'J.H.S'
+    return ''
+
+def _long_date(value):
+    """2026-12-15 -> 15TH DECEMBER, 2026"""
+    try: d=date.fromisoformat(value)
+    except (TypeError,ValueError): return ''
+    suffix='TH' if 10<=d.day%100<=20 else {1:'ST',2:'ND',3:'RD'}.get(d.day%10,'TH')
+    return f"{d.day}{suffix} {d.strftime('%B').upper()}, {d.year}"
+
+def _ordinal(n):
+    if not n: return ''
+    return f"{n}{'th' if 10<=n%100<=20 else {1:'st',2:'nd',3:'rd'}.get(n%10,'th')}"
+
+def _rank(value, values):
+    return 1+sum(1 for v in values if v>value+1e-9)
+
+def _subject_parts(student_id, year, term):
+    """{subject: {'class': out of 40 or None, 'exam': out of 60 or None, 'total': out of 100}} for one pupil and term.
+    Examination marks make up 60%; classwork, homework, quizzes and projects make up 40%."""
+    raw={}
+    for row in db().execute("SELECT payload_json FROM school_records WHERE module_key='assessments' AND student_id=?",(student_id,)).fetchall():
+        p=_payload_of(row)
+        if p.get('academic_year')!=year or p.get('term')!=term: continue
+        score,maximum=_num(p.get('score')),_num(p.get('maximum_score'))
+        if maximum<=0: continue
+        kind='exam' if p.get('assessment_type')=='Examination' else 'class'
+        raw.setdefault((p.get('subject_name') or 'Unspecified subject').strip(),{'class':[],'exam':[]})[kind].append(score/maximum*100)
+    out={}
+    for name,parts in raw.items():
+        c=sum(parts['class'])/len(parts['class'])*0.4 if parts['class'] else None
+        e=sum(parts['exam'])/len(parts['exam'])*0.6 if parts['exam'] else None
+        out[name]={'class':c,'exam':e,'total':(c or 0)+(e or 0)}
+    return out
+
+def _term_record(year, term):
+    for r in _records('terms'):
+        if r['payload'].get('academic_year')==year and r['payload'].get('term')==term: return r['payload']
+    return None
+
+def _next_term_record(this):
+    if not this or not this.get('end_date'): return None
+    later=[r['payload'] for r in _records('terms') if (r['payload'].get('start_date') or '')>this['end_date']]
+    return min(later,key=lambda p:p['start_date']) if later else None
+
+def _report_sheet(student, year, term, class_marks=None):
+    """Everything printed on one pupil's report sheet for one term. class_marks: {student_id: subject parts} for the pupil's class, for positions."""
+    scale=_grade_scale(); cls=student['class_name'] or ''
+    if class_marks is None:
+        mates=db().execute("SELECT s.id FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND c.name=?",(cls,)).fetchall() if cls else []
+        class_marks={m['id']:_subject_parts(m['id'],year,term) for m in mates}
+        class_marks.setdefault(student['id'],_subject_parts(student['id'],year,term))
+    mine=class_marks.get(student['id']) or {}
+    configured=[]
+    for r in _records('subjects'):
+        p=r['payload']
+        if p.get('class_name')==cls and p.get('subject_name') and (not p.get('academic_year') or p.get('academic_year')==year) and p.get('subject_name') not in configured:
+            configured.append(p['subject_name'].strip())
+    level=sheet_level(cls)
+    lv=SHEET_LEVELS.get(level,_PLAIN_SHEET)
+    names=configured or list(lv['subjects'])
+    for n in sorted(mine):
+        if not any(n.lower()==x.lower() for x in names): names.append(n)
+    subjects=[]
+    for n in names:
+        key=next((k for k in mine if k.lower()==n.lower()),None); part=mine.get(key) if key else None
+        row={'name':n,'class':None,'exam':None,'total':None,'position':'','remark':''}
+        if part:
+            others=[m[k]['total'] for m in class_marks.values() for k in m if k.lower()==n.lower()]
+            row.update(part); row['position']=_ordinal(_rank(part['total'],others))
+            grade,remark=_grade_for(part['total'],scale); row['remark']=remark or grade
+        subjects.append(row)
+    overall={sid:sum(v['total'] for v in m.values())/len(m) for sid,m in class_marks.items() if m}
+    position=_ordinal(_rank(overall[student['id']],list(overall.values()))) if student['id'] in overall else ''
+    roll=db().execute("SELECT COUNT(*) FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND c.name=?",(cls,)).fetchone()[0] if cls else 0
+    this=_term_record(year,term); nxt=_next_term_record(this)
+    attended=days=None
+    if this and this.get('start_date') and this.get('end_date'):
+        attended=days=0
+        for r in _records('attendance','AND student_id=?',(student['id'],)):
+            d=r['payload'].get('event_date') or r['event_date'] or ''
+            st=r['payload'].get('attendance_status')
+            if this['start_date']<=d<=this['end_date'] and st:
+                days+=1; attended+=st in ('Present','Late')
+    conduct=''
+    for r in _records('conduct','AND student_id=?',(student['id'],)):
+        if r['payload'].get('academic_year')==year and r['payload'].get('term')==term: conduct=r['payload'].get('conduct','')
+    inv=db().execute("""SELECT i.academic_year,i.term,i.amount,i.discount,COALESCE((SELECT SUM(f.amount) FROM fees f WHERE f.student_id=i.student_id AND f.purpose=i.invoice_no),0) paid
+                        FROM fee_invoices i WHERE i.student_id=?""",(student['id'],)).fetchall()
+    is_next=lambda i: nxt is not None and i['academic_year']==nxt.get('academic_year') and i['term']==nxt.get('term')
+    arrears=round(sum(max(0,float(i['amount'])-float(i['discount'])-float(i['paid'])) for i in inv if not is_next(i)),2)
+    next_items=[i for i in inv if is_next(i)]
+    next_fees=round(sum(float(i['amount'])-float(i['discount']) for i in next_items),2) if next_items else None
+    sheet_date=(this or {}).get('end_date') or date.today().isoformat()
+    return {'student':student,'year':year,'term':term,'term_word':TERM_WORDS.get(term,term.upper())+lv['term_suffix'],'level':lv['label'],'lv':lv,'subjects':subjects,
+            'position':position,'roll':roll,'date':date.fromisoformat(sheet_date).strftime('%B, %Y').upper(),
+            'closes':_long_date((this or {}).get('end_date')),'begins':_long_date((nxt or {}).get('start_date')),
+            'attended':attended,'days':days,'conduct':conduct,
+            'requirements':[x.strip() for x in ((this or {}).get('requirements') or '').splitlines() if x.strip()],
+            'arrears':arrears,'next_fees':next_fees,'fees_total':round(arrears+next_fees,2) if next_fees is not None else None}
+
+def _sheet_terms(student_id):
+    """(year, term) pairs with assessments for a pupil, oldest first."""
+    found=set()
+    for row in db().execute("SELECT payload_json FROM school_records WHERE module_key='assessments' AND student_id=?",(student_id,)).fetchall():
+        p=_payload_of(row)
+        if p.get('academic_year') and p.get('term') in TERM_WORDS: found.add((p['academic_year'],p['term']))
+    return sorted(found)
+
 # -- transcripts -----------------------------------------------------------------------------------------
 @app.route('/students/<int:student_id>/transcript')
 @roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
 def transcript(student_id):
+    """The pupil's report sheet, laid out like the school's printed sheet. One term, or every term with results."""
     s = db().execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?', (student_id,)).fetchone()
     if not s: abort(404)
     sc = class_scope(current_user())
     if sc is not None and s['class_name'] not in sc: abort(403)
-    scale = _grade_scale(); periods = {}
-    for row in db().execute("SELECT payload_json FROM school_records WHERE module_key='assessments' AND student_id=?", (student_id,)).fetchall():
-        p = _payload_of(row); periods.setdefault((p.get('academic_year', ''), p.get('term', '')), None)
-    terms = []
-    for (year, term) in sorted(periods):
-        marks = _student_marks(student_id, year, term)
-        if not marks: continue
-        subj = []
-        for name, vals in sorted(marks.items()):
-            avg = sum(v[0] for v in vals) / len(vals); grade, remark = _grade_for(avg, scale)
-            subj.append({'name': name, 'average': avg, 'grade': grade, 'remark': remark})
-        overall = sum(x['average'] for x in subj) / len(subj)
-        terms.append({'year': year, 'term': term, 'subjects': subj, 'average': overall, 'grade': _grade_for(overall, scale)[0]})
-    audit('view', 'transcript', student_id, 'Opened transcript')
-    return render_template('transcript.html', student=s, terms=terms, scale=scale, scale_note=_scale_note(scale), generated=date.today().isoformat())
+    available = _sheet_terms(student_id)
+    cur = _current_term()
+    if cur and cur not in available: available.append(cur)
+    available.sort()
+    choice = request.args.get('period', '')
+    if choice == 'all': periods = _sheet_terms(student_id)
+    elif '|' in choice:
+        year, term = choice.split('|', 1)
+        if term not in TERM_WORDS: abort(400)
+        periods = [(year, term)]
+    elif cur: periods = [cur]
+    else: periods = available[-1:]
+    sheets = [_report_sheet(s, y, t) for y, t in periods]
+    audit('view', 'transcript', student_id, 'Opened report sheet')
+    return render_template('transcript.html', student=s, sheets=sheets, available=available, choice=choice or ('|'.join(periods[0]) if periods else ''))
+
+@app.route('/reports/report-sheets')
+@roles_required('Administrator','Proprietor','Headteacher','Class Teacher','Subject Teacher','Teacher')
+def report_sheets():
+    """Report sheets for every active pupil in one class, for printing together."""
+    class_name = request.args.get('class_name', '').strip(); year = request.args.get('academic_year', '').strip(); term = request.args.get('term', '').strip()
+    sc = class_scope(current_user())
+    if sc is not None and class_name not in sc: abort(403)
+    if not class_name or not year or term not in TERM_WORDS:
+        flash('Choose a class, an academic year and a term to print report sheets.', 'error'); return redirect(url_for('report_cards'))
+    pupils = db().execute("SELECT s.*,c.name class_name FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND c.name=? ORDER BY s.last_name,s.first_name", (class_name,)).fetchall()
+    marks = {p['id']: _subject_parts(p['id'], year, term) for p in pupils}
+    sheets = [_report_sheet(p, year, term, marks) for p in pupils]
+    audit('view', 'report_sheets', None, f'{class_name} {year} {term}')
+    return render_template('transcript.html', student=None, sheets=sheets, available=[], choice='', class_name=class_name)
 
 # -- library overdue -------------------------------------------------------------------------------------
 def _open_loans():

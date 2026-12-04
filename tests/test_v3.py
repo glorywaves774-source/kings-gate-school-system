@@ -203,7 +203,7 @@ def test_06_terms_grading_report_cards_and_transcript():
     default_card = a.get('/reports/report-cards?class_name=Primary+6').data.decode()
     assert '2030/2031' in default_card and 'Term 2' in default_card      # current term is the default
     tr = a.get(f'/students/{sid}/transcript').data.decode()
-    assert 'ACADEMIC TRANSCRIPT' in tr and 'Maths' in tr and 'HD' in tr
+    assert 'PUPIL’S REPORT SHEET' in tr and 'MATHS' in tr and '51.0' in tr and '(UPPER PRIMARY)' in tr  # exam only: 85% x 60
     assert Agent('v3_class').get(f'/students/{sid}/transcript').status_code == 403
     assert a.get('/students/999999/transcript').status_code == 404
 

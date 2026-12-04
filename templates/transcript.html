@@ -1,5 +1,60 @@
-{% extends 'base.html' %}{% block title %}Academic transcript · Kings Gate International School{% endblock %}{% block page_heading %}Academic transcript{% endblock %}{% block content %}<div class="receipt-actions"><a class="btn ghost" href="{{ url_for('student_detail',student_id=student.id) }}">← Student profile</a><button class="btn primary" data-print>Print transcript</button></div>
-<article class="receipt-sheet"><div class="receipt-head"><div class="receipt-crest">K</div><div><h2>KINGS GATE INTERNATIONAL SCHOOL</h2><p>Saboba, Northern Region, Ghana</p></div></div><div class="receipt-title"><h3>ACADEMIC TRANSCRIPT</h3><span>{{ generated }}</span></div>
-<div class="receipt-fields"><div><span>Student</span><b>{{ student.first_name }} {{ student.last_name }}</b></div><div><span>Admission number</span><b>{{ student.admission_no }}</b></div><div><span>Current class</span><b>{{ student.class_name or 'Not assigned' }}</b></div><div><span>Status</span><b>{{ student.status }}</b></div></div>
-{% for t in terms %}<h3 style="margin-top:26px">{{ t.year or 'Year not set' }} · {{ t.term or 'Term not set' }}</h3><div class="table-wrap"><table><thead><tr><th>Subject</th><th>Average</th><th>Grade</th><th>Remark</th></tr></thead><tbody>{% for s in t.subjects %}<tr><td>{{ s.name }}</td><td>{{ '%.1f'|format(s.average) }}%</td><td>{{ s.grade }}</td><td>{{ s.remark or '—' }}</td></tr>{% endfor %}<tr><td><b>Term average</b></td><td><b>{{ '%.1f'|format(t.average) }}%</b></td><td><b>{{ t.grade }}</b></td><td></td></tr></tbody></table></div>{% else %}<p class="muted" style="margin-top:22px">No assessment results have been recorded for this student.</p>{% endfor %}
-<p class="receipt-note">{{ scale_note }} This transcript is generated from recorded assessments and is official only when signed and stamped by the school.</p><div class="receipt-sign"><div><span>Headteacher</span><b>________________________</b></div><div><span>Date and school stamp</span><b>________________________</b></div></div></article>{% endblock %}
+{% extends 'base.html' %}{% block title %}Pupil's report sheet · Kings Gate International School{% endblock %}{% block page_heading %}Pupil's report sheet{% endblock %}{% block content %}
+{% macro money(v) %}{% if v is not none %}{{ '{:,.2f}'.format(v) }}{% endif %}{% endmacro %}
+{% macro score(v) %}{% if v is not none %}{{ '%.1f'|format(v) }}{% endif %}{% endmacro %}
+<div class="receipt-actions sheet-controls">
+  {% if student %}<a class="btn ghost" href="{{ url_for('student_detail',student_id=student.id) }}">← Student profile</a>
+  <form method="get" class="sheet-period"><label>Term<select name="period">{% for y,t in available %}<option value="{{ y }}|{{ t }}" {% if choice == y ~ '|' ~ t %}selected{% endif %}>{{ y }} · {{ t }}</option>{% endfor %}{% if available %}<option value="all" {% if choice == 'all' %}selected{% endif %}>All terms with results</option>{% endif %}</select></label><button class="btn secondary">Show</button></form>
+  {% else %}<a class="btn ghost" href="{{ url_for('report_cards') }}">← Report cards</a><span class="muted">{{ sheets|length }} report sheet{{ '' if sheets|length == 1 else 's' }} · {{ class_name }}</span>{% endif %}
+  <button class="btn primary" data-print>Print report sheet{{ 's' if sheets|length > 1 }}</button>
+</div>
+{% for r in sheets %}
+<article class="report-sheet{% if r.subjects|length > 6 %} rs-compact{% endif %}{% if r.subjects|length > 11 %} rs-tight{% endif %}">
+  <header class="rs-head">
+    <h1>KINGS GATE INTERNATIONAL SCHOOL</h1>
+    <p>PRIVATE MAIL BAG – SABOBA</p>
+    {% if r.lv.motto %}<p>{{ r.lv.motto }}</p><p>PUPILS REPORT SHEET</p>{% else %}<p>PUPIL’S REPORT SHEET</p>{% endif %}
+    <p class="rs-tel">TEL:{{ r.lv.tel }}</p>
+    {% if r.level %}<p class="rs-level">({{ r.level }})</p>{% endif %}
+    <svg class="rs-crest" viewBox="0 0 120 120" role="img" aria-label="Kings Gate International School crest">
+      <path d="M10 14 H110 V62 C110 92 86 108 60 116 C34 108 10 92 10 62 Z" fill="#fff" stroke="#111" stroke-width="2.4"/>
+      <path d="M15 19 H105 V62 C105 88 84 102 60 110 C36 102 15 88 15 62 Z" fill="none" stroke="#111" stroke-width="0.8"/>
+      <text x="60" y="27" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="6.2" font-weight="700">KINGS GATE INT. SCHOOL</text>
+      <circle cx="60" cy="62" r="27" fill="#111"/><circle cx="60" cy="62" r="17" fill="#fff"/>
+      <path d="M45 62 H75 M60 45 V79 M48 52 C55 56 65 56 72 52 M48 72 C55 68 65 68 72 72 M60 45 C52 52 52 72 60 79 M60 45 C68 52 68 72 60 79" fill="none" stroke="#111" stroke-width="1.1"/>
+      <defs><path id="rs-arc" d="M37 62 A23 23 0 0 1 83 62"/><path id="rs-arc2" d="M38 64 A22 22 0 0 0 82 64"/></defs>
+      <text font-family="Arial,Helvetica,sans-serif" font-size="4.6" font-weight="700" fill="#fff"><textPath href="#rs-arc" startOffset="50%" text-anchor="middle">EDUCATION IS THE KEY TO</textPath></text>
+      <text font-family="Arial,Helvetica,sans-serif" font-size="4.6" font-weight="700" fill="#fff"><textPath href="#rs-arc2" startOffset="50%" text-anchor="middle" dy="4">DEVELOPMENT</textPath></text>
+      <g fill="none" stroke="#111" stroke-width="1.6"><circle cx="24" cy="42" r="4"/><path d="M24 46 V80 M24 74 H29 M24 79 H28"/><circle cx="96" cy="42" r="4"/><path d="M96 46 V80 M96 74 H91 M96 79 H92"/></g>
+      <path d="M34 96 H86 L82 101 L86 106 H34 L38 101 Z" fill="#fff" stroke="#111" stroke-width="1"/>
+    </svg>
+  </header>
+  {% if r.lv.note %}<div class="rs-note">NOTE: ALL FEES MUST BE PAID WITHIN THIRTY (30) DAYS AFTER RE&#8209;OPENING.</div>{% endif %}
+  <div class="rs-fields">
+    <div class="rs-line"><span>NAME</span><i class="grow"><b>{{ r.student.first_name }} {{ r.student.last_name }}</b></i><span>DATE</span><i class="w-date"><b>{{ r.date }}</b></i></div>
+    <div class="rs-line"><span>CLASS</span><i><b>{% if r.student.class_name %}{{ ('(' ~ r.student.class_name|upper ~ ')') if r.lv.class_in_brackets else r.student.class_name }}{% endif %}</b></i><span>POSITION IN CLASS</span><i><b>{{ r.position }}</b></i><span>NUMBER ON ROLL</span><i><b>{{ r.roll or '' }}</b></i></div>
+    <div class="rs-line"><span>TERM</span><i><b>{{ r.term_word }}</b></i><span>YEAR</span><i class="grow"><b>{{ r.year }}</b></i></div>
+    <div class="rs-line"><span>SCHOOL CLOSES ON</span><i><b>{{ r.closes }}</b></i><span>NEXT TERM BEGINS ON</span><i><b>{{ r.begins }}</b></i></div>
+  </div>
+  <table class="rs-table">
+    <colgroup><col class="c-subj"><col><col><col class="c-total"><col><col><col></colgroup>
+    <thead><tr><th>SUBJECT</th><th>CLASS SCORE <b>40%</b></th><th>EXAMS SCORE <b>60%</b></th><th class="rs-grey">TOTAL SCORE <b>100%</b></th><th>POSITION IN SUBJECT</th><th>REMARKS</th><th>SIGNATURE</th></tr></thead>
+    <tbody>{% for s in r.subjects %}<tr><td>{{ s.name|upper }}</td><td>{{ score(s.class) }}</td><td>{{ score(s.exam) }}</td><td class="rs-grey"><b>{{ score(s.total) }}</b></td><td>{{ s.position }}</td><td>{{ s.remark }}</td><td></td></tr>{% endfor %}</tbody>
+  </table>
+  <div class="rs-bottom">
+    <div class="rs-left">
+      <div class="rs-line"><span>ATTENDANCE</span><i><b>{{ r.attended if r.attended is not none else '' }}</b></i><span>OUT OF</span><i class="grow"><b>{{ r.days if r.days is not none else '' }}</b></i></div>
+      <div class="rs-line"><span>CONDUCT/ CHARACTER</span><i class="grow"><b>{{ r.conduct }}</b></i></div>
+      <p class="rs-req-title">NEXT REQUIREMENTS:</p>
+      {% for item in r.requirements %}<p class="rs-req">{{ item }}</p>{% endfor %}
+    </div>
+    <div class="rs-stamp"><i></i></div>
+  </div>
+  <p class="rs-acc">ACCOUNTANTS SECTION:</p>
+  <div class="rs-fields">
+    <div class="rs-line"><span>Arrears for previous term</span><i></i><span>GHC</span><i class="grow"><b>{{ money(r.arrears) }}</b></i></div>
+    <div class="rs-line"><span>Next term school fees</span><i></i><span>GHC</span><i><b>{{ money(r.next_fees) }}</b></i><span>TOTAL</span><i class="grow"><b>{{ money(r.fees_total) }}</b></i></div>
+    <div class="rs-line"><span>CLASS TEACHER’S SIGNATURE</span><i></i><span>HEAD TEACHER’S SIGNATURE</span><i class="grow"></i></div>
+  </div>
+</article>
+{% else %}<div class="panel"><p class="muted">No report sheet to show yet. Record assessment marks with an academic year and term, or mark a term as Current under Academic terms.</p></div>{% endfor %}
+{% endblock %}
