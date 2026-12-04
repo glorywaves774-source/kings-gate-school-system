@@ -57,7 +57,7 @@ def test_20_student_creation_and_exports():
         client.post('/login', data={'username': 'admin', 'password': 'SchoolSecure2026!'}, follow_redirects=True)
     token = csrf()
     with school_app.app.app_context():
-        class_id = school_app.db().execute("SELECT id FROM classes WHERE name='Primary 1'").fetchone()['id']
+        class_id = school_app.db().execute("SELECT id FROM classes WHERE name='Basic 1'").fetchone()['id']
     response = client.post('/students/new', data={
         '_csrf': token, 'admission_no': 'KGI-TEST-0001', 'first_name': 'Ama', 'last_name': 'Mensah',
         'admission_date': '2026-10-29', 'dob': '2018-03-04', 'gender': 'Female', 'class_id': str(class_id),
@@ -93,7 +93,7 @@ def test_40_module_routes_are_database_backed_and_role_protected():
     with school_app.app.app_context():
         sid = school_app.db().execute("SELECT id FROM students WHERE admission_no='KGI-TEST-0001'").fetchone()['id']
     response = client.post('/modules/attendance/new', data={
-        '_csrf': token, 'student_id': str(sid), 'class_name': 'Primary 1',
+        '_csrf': token, 'student_id': str(sid), 'class_name': 'Basic 1',
         'event_date': '2026-10-29', 'attendance_status': 'Present', 'notes': 'test'
     }, follow_redirects=True)
     assert response.status_code == 200
@@ -108,7 +108,7 @@ def test_40_module_routes_are_database_backed_and_role_protected():
     with school_app.app.app_context():
         conn = school_app.db()
         conn.execute("INSERT OR IGNORE INTO users(username,password_hash,full_name,role,assigned_class,active,must_change_password) VALUES(?,?,?,?,?,1,0)",
-                     ('class_teacher_40', school_app.generate_password_hash('TeacherSecure2026!'), 'Class Teacher', 'Class Teacher', 'Primary 1'))
+                     ('class_teacher_40', school_app.generate_password_hash('TeacherSecure2026!'), 'Class Teacher', 'Class Teacher', 'Basic 1'))
         conn.commit()
     teacher_client.post('/login', data={'username': 'class_teacher_40', 'password': 'TeacherSecure2026!'}, follow_redirects=True)
     assert teacher_client.get('/modules/welfare').status_code == 403
@@ -122,7 +122,7 @@ def test_50_parent_portal_is_linked_to_one_student_only():
         conn = school_app.db()
         first = conn.execute("SELECT id FROM students WHERE admission_no='KGI-TEST-0001'").fetchone()
         if not first:
-            class_id = conn.execute("SELECT id FROM classes WHERE name='Primary 1'").fetchone()['id']
+            class_id = conn.execute("SELECT id FROM classes WHERE name='Basic 1'").fetchone()['id']
             cur = conn.execute("INSERT INTO students(admission_no,first_name,last_name,admission_date,class_id) VALUES(?,?,?,?,?)", ('KGI-PORTAL-0001','Ama','Linked','2026-10-29',class_id))
             first_id = cur.lastrowid
         else:
@@ -144,7 +144,7 @@ def test_60_parent_account_can_link_multiple_children_without_cross_access():
     parent_client = school_app.app.test_client()
     with school_app.app.app_context():
         conn = school_app.db()
-        class_id = conn.execute("SELECT id FROM classes WHERE name='Primary 1'").fetchone()['id']
+        class_id = conn.execute("SELECT id FROM classes WHERE name='Basic 1'").fetchone()['id']
         one = conn.execute("SELECT id FROM students WHERE admission_no='KGI-PORTAL-0001'").fetchone()
         one_id = one['id'] if one else conn.execute("INSERT INTO students(admission_no,first_name,last_name,admission_date,class_id) VALUES(?,?,?,?,?)", ('KGI-PORTAL-0001','Ama','Linked','2026-10-29',class_id)).lastrowid
         two = conn.execute("SELECT id FROM students WHERE admission_no='KGI-PORTAL-0002'").fetchone()
@@ -185,7 +185,7 @@ def test_80_invoice_payment_link_and_balance_calculation():
         conn.execute("INSERT OR IGNORE INTO users(username,password_hash,full_name,role,active,must_change_password) VALUES(?,?,?,?,1,0)", ('billing_accountant', school_app.generate_password_hash('BillingSecure2026!'), 'Billing User', 'Accountant'))
         student = conn.execute("SELECT id FROM students WHERE admission_no='KGI-TEST-0001'").fetchone()
         if not student:
-            class_id = conn.execute("SELECT id FROM classes WHERE name='Primary 1'").fetchone()['id']
+            class_id = conn.execute("SELECT id FROM classes WHERE name='Basic 1'").fetchone()['id']
             student_id = conn.execute("INSERT INTO students(admission_no,first_name,last_name,admission_date,class_id) VALUES(?,?,?,?,?)", ('KGI-BILL-0001','Esi','Test','2026-10-29',class_id)).lastrowid
         else:
             student_id = student['id']
@@ -311,7 +311,7 @@ def test_94_admin_account_is_still_an_administrator():
 def test_95_dashboard_numbers_match_the_database():
     with school_app.app.app_context():
         conn = school_app.db()
-        p2 = conn.execute("SELECT id FROM classes WHERE name='Primary 2'").fetchone()['id']
+        p2 = conn.execute("SELECT id FROM classes WHERE name='Basic 2'").fetchone()['id']
         today = date.today().isoformat()
         rows = [('KGI-DASH-1', 'Dash', 'One', 'Male', p2, 'Active'), ('KGI-DASH-2', 'Dash', 'Two', 'Female', p2, 'Active'),
                 ('KGI-DASH-3', 'Dash', 'Three', 'Other', p2, 'Active'), ('KGI-DASH-4', 'Dash', 'Four', None, None, 'Active'),
@@ -333,8 +333,8 @@ def test_95_dashboard_numbers_match_the_database():
         school_app.render_template = original
     assert response.status_code == 200
     assert captured['total'] == total and captured['active'] == active
-    # The class bar for Primary 2 must count the active students (it previously always showed 0).
-    assert {r['name']: r['n'] for r in captured['class_rows']}['Primary 2'] == p2_active >= 3
+    # The class bar for Basic 2 must count the active students (it previously always showed 0).
+    assert {r['name']: r['n'] for r in captured['class_rows']}['Basic 2'] == p2_active >= 3
     # Charts reconcile: classes (+ Unassigned) add up to Active; genders add up to Active.
     assert sum(r['n'] for r in captured['class_rows']) == active
     assert sum(captured['genders'].values()) == active
@@ -347,10 +347,10 @@ def test_95_dashboard_numbers_match_the_database():
 def test_96_classes_and_reports_pages_count_active_students():
     c = admin_client()
     with school_app.app.app_context():
-        expected = school_app.db().execute("SELECT COUNT(*) FROM students s JOIN classes c ON c.id=s.class_id WHERE c.name='Primary 2' AND s.status='Active'").fetchone()[0]
+        expected = school_app.db().execute("SELECT COUNT(*) FROM students s JOIN classes c ON c.id=s.class_id WHERE c.name='Basic 2' AND s.status='Active'").fetchone()[0]
     assert expected >= 3
     page = c.get('/classes').data.decode()
-    row = page[page.index('Primary 2</b>'):]
+    row = page[page.index('Basic 2</b>'):]
     assert f'<td>{expected}</td>' in row[:300]
     report = c.get('/reports')
     assert report.status_code == 200 and b'Unassigned' in report.data
@@ -374,7 +374,7 @@ def test_97_librarian_and_storekeeper_land_on_a_page_they_can_open():
 def test_98_enrolling_an_accepted_applicant_creates_a_student():
     c = admin_client(); token = _token(c)
     response = c.post('/modules/admissions/new', data={'_csrf': token, 'applicant_name': 'Efua Applicant', 'date_of_birth': '2019-05-04',
-        'requested_class': 'Primary 1', 'guardian_name': 'Parent One', 'guardian_phone': '0244000111',
+        'requested_class': 'Basic 1', 'guardian_name': 'Parent One', 'guardian_phone': '0244000111',
         'application_date': date.today().isoformat(), 'application_status': 'Accepted'}, follow_redirects=True)
     assert b'record saved' in response.data
     with school_app.app.app_context():
@@ -438,9 +438,9 @@ def test_103_dashboard_attendance_and_fees_are_accurate_and_capped_at_today():
             conn.execute("INSERT INTO fees(receipt_no,student_id,amount,payment_date,payment_method,purpose,received_by) VALUES(?,?,?,?,?,?,?)",
                          (f'KGI-T103-{n}', sid, amt, d.isoformat(), 'Cash', 'Test', 'Test'))
         for status in ('Present', 'Late', 'Absent'):
-            payload = json.dumps({'student_id': str(sid), 'class_name': 'Primary 1', 'event_date': today.isoformat(), 'attendance_status': status})
+            payload = json.dumps({'student_id': str(sid), 'class_name': 'Basic 1', 'event_date': today.isoformat(), 'attendance_status': status})
             conn.execute("INSERT INTO school_records(module_key,title,payload_json,student_id,class_name,event_date,status) VALUES('attendance','Student Attendance',?,?,?,?,?)",
-                         (payload, sid, 'Primary 1', today.isoformat(), status))
+                         (payload, sid, 'Basic 1', today.isoformat(), status))
         conn.commit()
         expected = conn.execute("SELECT COALESCE(SUM(amount),0) FROM fees WHERE payment_date>=? AND payment_date<=?", (today.replace(day=1).isoformat(), today.isoformat())).fetchone()[0]
     captured = {}
@@ -462,7 +462,7 @@ def test_104_teacher_dashboard_hides_fees_and_scopes_attendance():
     with school_app.app.app_context():
         conn = school_app.db()
         conn.execute("INSERT OR IGNORE INTO users(username,password_hash,full_name,role,assigned_class,active,must_change_password) VALUES(?,?,?,?,?,1,0)",
-                     ('class_teacher_40', school_app.generate_password_hash('TeacherSecure2026!'), 'Class Teacher', 'Class Teacher', 'Primary 1'))
+                     ('class_teacher_40', school_app.generate_password_hash('TeacherSecure2026!'), 'Class Teacher', 'Class Teacher', 'Basic 1'))
         conn.commit()
     c = school_app.app.test_client()
     c.post('/login', data={'username': 'class_teacher_40', 'password': 'TeacherSecure2026!'})
@@ -480,7 +480,7 @@ def test_104_teacher_dashboard_hides_fees_and_scopes_attendance():
     assert captured['attendance_today'] >= 3
     with school_app.app.app_context():
         conn = school_app.db()
-        conn.execute("INSERT INTO school_records(module_key,title,payload_json,class_name,event_date,status) VALUES('attendance','Student Attendance','{}','Primary 6',date('now'),'Present')")
+        conn.execute("INSERT INTO school_records(module_key,title,payload_json,class_name,event_date,status) VALUES('attendance','Student Attendance','{}','Basic 6',date('now'),'Present')")
         conn.commit()
     captured.clear(); school_app.render_template = spy
     try:
@@ -489,7 +489,7 @@ def test_104_teacher_dashboard_hides_fees_and_scopes_attendance():
         school_app.render_template = original
     with school_app.app.app_context():
         conn = school_app.db()
-        own = conn.execute("SELECT COUNT(*) FROM school_records WHERE module_key='attendance' AND event_date=date('now') AND class_name='Primary 1'").fetchone()[0]
+        own = conn.execute("SELECT COUNT(*) FROM school_records WHERE module_key='attendance' AND event_date=date('now') AND class_name='Basic 1'").fetchone()[0]
         everyone = conn.execute("SELECT COUNT(*) FROM school_records WHERE module_key='attendance' AND event_date=date('now')").fetchone()[0]
     assert own < everyone, 'test data must include another class'
     assert captured['attendance_today'] == own

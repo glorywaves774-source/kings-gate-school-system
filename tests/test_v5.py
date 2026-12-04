@@ -44,7 +44,7 @@ def test_friendly_error_pages_and_no_stack_traces(monkeypatch):
 
 
 def test_changed_password_ends_old_sessions():
-    add_user('v5_user', 'Class Teacher', 'JHS 1')
+    add_user('v5_user', 'Class Teacher', 'Basic 7')
     t = Agent('v5_user')
     assert t.get('/students').status_code == 200
     with A.app.app_context():
@@ -53,7 +53,7 @@ def test_changed_password_ends_old_sessions():
 
 
 def test_unknown_user_and_wrong_password_look_identical():
-    add_user('v5_real', 'Class Teacher', 'JHS 1')
+    add_user('v5_real', 'Class Teacher', 'Basic 7')
     c = A.app.test_client()
     a = c.post('/login', data={'username': 'v5_real', 'password': 'wrong'}).get_data(as_text=True)
     b = c.post('/login', data={'username': 'v5_nobody', 'password': 'wrong'}).get_data(as_text=True)
@@ -61,7 +61,7 @@ def test_unknown_user_and_wrong_password_look_identical():
 
 
 def test_back_redirect_stays_on_this_site():
-    s = add_student('V5-001', 'Ab', 'Cd', 'JHS 1')
+    s = add_student('V5-001', 'Ab', 'Cd', 'Basic 7')
     a = admin()
     a.get('/reports/absence-alerts')  # warm token
     r = a.post(f'/reports/absence-alerts/{s}/sms', {}, headers={'Referer': 'https://evil.example/steal'})

@@ -77,6 +77,48 @@ def close_db(_=None):
     if conn is not None: conn.close()
 
 
+# Primary 1-6 became Basic 1-6 and JHS 1-3 became Basic 7-9 (December 2026).
+CLASS_RENAMES={**{f'Primary {i}':f'Basic {i}' for i in range(1,7)},**{f'JHS {i}':f'Basic {i+6}' for i in range(1,4)}}
+
+def _rename_classes(conn):
+    """Rename old class names everywhere they are stored. Safe to run on every start: it only acts while old names remain."""
+    old=[r[0] for r in conn.execute('SELECT name FROM classes WHERE name IN (%s)' % ','.join('?'*len(CLASS_RENAMES)),list(CLASS_RENAMES)).fetchall()]
+    users=conn.execute('SELECT id,assigned_class FROM users WHERE assigned_class IS NOT NULL').fetchall()
+    def new_assigned(v):
+        if not v: return v
+        if v.startswith(ST_PREFIX):
+            return ST_PREFIX+','.join(CLASS_RENAMES.get(n.strip(),n.strip()) for n in v[len(ST_PREFIX):].split(','))
+        return CLASS_RENAMES.get(v,v)
+    changed_users=[(new_assigned(v),uid) for uid,v in users if new_assigned(v)!=v]
+    has_records=conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='school_records'").fetchone()
+    if not old and not changed_users:
+        if not has_records or not conn.execute('SELECT 1 FROM school_records WHERE class_name IN (%s) LIMIT 1' % ','.join('?'*len(CLASS_RENAMES)),list(CLASS_RENAMES)).fetchone():
+            return
+    for name in old:
+        new=CLASS_RENAMES[name]
+        old_id=conn.execute('SELECT id FROM classes WHERE name=?',(name,)).fetchone()[0]
+        target=conn.execute('SELECT id FROM classes WHERE name=?',(new,)).fetchone()
+        if target:  # the new name already exists: move pupils across, then drop the old class
+            conn.execute('UPDATE students SET class_id=? WHERE class_id=?',(target[0],old_id)); conn.execute('DELETE FROM classes WHERE id=?',(old_id,))
+        else:
+            conn.execute('UPDATE classes SET name=? WHERE id=?',(new,old_id))
+    conn.executemany('UPDATE users SET assigned_class=? WHERE id=?',changed_users)
+    for old_name,new in CLASS_RENAMES.items():
+        conn.execute('UPDATE enrolment_history SET class_name=? WHERE class_name=?',(new,old_name))
+    if has_records:
+        class_fields={'class_name','requested_class'}|{f[0] for cfg in MODULES.values() for f in cfg['fields'] if f[2]=='class'}
+        for rid,cls,payload in conn.execute('SELECT id,class_name,payload_json FROM school_records').fetchall():
+            try: p=json.loads(payload)
+            except (ValueError,TypeError): p=None
+            touched=False
+            if isinstance(p,dict):
+                for k in class_fields:
+                    if isinstance(p.get(k),str) and p[k] in CLASS_RENAMES: p[k]=CLASS_RENAMES[p[k]]; touched=True
+            new_cls=CLASS_RENAMES.get(cls,cls)
+            if touched or new_cls!=cls:
+                conn.execute('UPDATE school_records SET class_name=?,payload_json=? WHERE id=?',(new_cls,json.dumps(p,ensure_ascii=False) if touched else payload,rid))
+    conn.execute("INSERT INTO audit_log(user_id,action,entity,entity_id,details) VALUES(NULL,'update','class',NULL,'Renamed Primary 1-6 to Basic 1-6 and JHS 1-3 to Basic 7-9')")
+
 def init_db():
     conn = sqlite3.connect(DB_PATH, timeout=30)
     try: conn.execute('PRAGMA journal_mode = WAL')  # readers never block the writer; safer against power cuts
@@ -196,7 +238,8 @@ def init_db():
     default_admin=conn.execute('SELECT id,password_hash FROM users WHERE username=?',('admin',)).fetchone()
     if default_admin and check_password_hash(default_admin[1], 'ChangeMe123!'):
         conn.execute('UPDATE users SET must_change_password=1 WHERE id=?',(default_admin[0],))
-    defaults = ['Creche','Nursery','Kindergarten'] + [f'Primary {i}' for i in range(1,7)] + [f'JHS {i}' for i in range(1,4)]
+    _rename_classes(conn)
+    defaults = ['Creche','Nursery','Kindergarten'] + [f'Basic {i}' for i in range(1,10)]
     for name in defaults:
         conn.execute('INSERT OR IGNORE INTO classes(name) VALUES (?)', (name,))
     # Migrate existing one-child portal accounts into the normalized relationship table.
@@ -262,13 +305,13 @@ def inject_globals():
 
 
 TEACHER_ROLES={'Class Teacher','Subject Teacher','Teacher'}
-SUBJECT_TEACHER_CLASSES=['JHS 1','JHS 2','JHS 3']
+SUBJECT_TEACHER_CLASSES=['Basic 7','Basic 8','Basic 9']
 ST_PREFIX='ST:'
-SUBJECT_TEACHER_CHOICES=[('JHS 1','JHS 2'),('JHS 2','JHS 3'),('JHS 1','JHS 3'),('JHS 1','JHS 2','JHS 3')]
+SUBJECT_TEACHER_CHOICES=[('Basic 7','Basic 8'),('Basic 8','Basic 9'),('Basic 7','Basic 9'),('Basic 7','Basic 8','Basic 9')]
 def st_value(names): return ST_PREFIX+','.join(names)
 def st_label(names): return names[0] if len(names)==1 else ', '.join(names[:-1])+' & '+names[-1]
 def parse_assigned(value):
-    """Split a stored assigned_class into (class names, is_subject_teacher_choice). 'ST:JHS 1,JHS 2' is a subject-teacher choice; anything else is a plain class name."""
+    """Split a stored assigned_class into (class names, is_subject_teacher_choice). 'ST:Basic 7,Basic 8' is a subject-teacher choice; anything else is a plain class name."""
     value=(value or '').strip()
     if value.startswith(ST_PREFIX): return [n.strip() for n in value[len(ST_PREFIX):].split(',') if n.strip()], True
     return ([value] if value else []), False
@@ -286,8 +329,8 @@ def normalise_assigned(role,value):
     return value
 def class_scope(user):
     """Class names a signed-in teacher may work in, or None when the user is not class-limited.
-    Class and general teachers: their assigned class. Subject teachers: the JHS classes chosen for them (one, two or all three);
-    accounts created before this choice existed, or with no class chosen, keep JHS 1, JHS 2 and JHS 3."""
+    Class and general teachers: their assigned class. Subject teachers: the JHS classes (Basic 7-9) chosen for them (one, two or all three);
+    accounts created before this choice existed, or with no class chosen, keep Basic 7, Basic 8 and Basic 9."""
     if not user or user['role'] not in TEACHER_ROLES: return None
     names,is_st=parse_assigned(user['assigned_class'])
     if user['role']=='Subject Teacher' and not is_st:
@@ -1092,7 +1135,7 @@ def users():
         elif not username or not password or len(password)<12 or not name or choice not in _roles_for(current_user()):
             flash('Provide a name, username, supported role, and password of at least 12 characters.','error')
         elif assigned is False:
-            flash('That class choice is only for Subject Teachers, and must use JHS 1, JHS 2 and JHS 3.','error')
+            flash('That class choice is only for Subject Teachers, and must use Basic 7, Basic 8 and Basic 9.','error')
         elif role in {'Parent/Guardian','Student'} and not linked_student.isdigit():
             flash('Parent and student accounts must be linked to one student record.','error')
         elif role not in {'Parent/Guardian','Student'} and linked_student:
@@ -1189,7 +1232,7 @@ def user_edit(user_id):
         assigned=normalise_assigned(role,f.get('assigned_class')); linked=f.get('student_id','').strip(); password=f.get('password','') if not me else ''
         portal=role in {'Parent/Guardian','Student'}; err=None
         if not username or not name or (not me and choice not in _roles_for(current_user())): err='Provide a name, a username and a supported role.'
-        elif assigned is False: err='That class choice is only for Subject Teachers, and must use JHS 1, JHS 2 and JHS 3.'
+        elif assigned is False: err='That class choice is only for Subject Teachers, and must use Basic 7, Basic 8 and Basic 9.'
         elif password and len(password)<12: err='A new temporary password must be at least 12 characters.'
         elif portal and not linked.isdigit(): err='Parent and student accounts must be linked to one student record.'
         elif not portal and linked: err='Only parent and student accounts are linked to a student record.'
@@ -2098,8 +2141,11 @@ def sheet_level(class_name):
     n=(class_name or '').strip().lower()
     if n.startswith(('creche','nursery')): return 'NURSERY'
     if n.startswith(('kindergarten','kg')): return 'KG LEVEL'
-    m=re.match(r'(primary|basic|class)\s*(\d)',n)
-    if m: return 'LOWER PRIMARY' if int(m.group(2))<=3 else 'UPPER PRIMARY'
+    m=re.match(r'(primary|basic|class)\s*(\d+)',n)
+    if m:
+        k=int(m.group(2))
+        if m.group(1)=='basic' and k>=7: return 'J.H.S'
+        return 'LOWER PRIMARY' if k<=3 else 'UPPER PRIMARY'
     if n.startswith(('jhs','j.h.s')): return 'J.H.S'
     return ''
 

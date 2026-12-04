@@ -20,7 +20,7 @@ def mark(sid, cls, subj, typ, score, mx):
 
 def test_levels_and_dates():
     assert A.sheet_level('Kindergarten') == 'KG LEVEL' and A.sheet_level('Nursery') == 'NURSERY'
-    assert A.sheet_level('Primary 2') == 'LOWER PRIMARY' and A.sheet_level('Primary 5') == 'UPPER PRIMARY' and A.sheet_level('JHS 3') == 'J.H.S'
+    assert A.sheet_level('Basic 2') == 'LOWER PRIMARY' and A.sheet_level('Basic 5') == 'UPPER PRIMARY' and A.sheet_level('Basic 9') == 'J.H.S'
     assert A._long_date('2026-12-15') == '15TH DECEMBER, 2026' and A._long_date('2027-01-04') == '4TH JANUARY, 2027'
     assert A._long_date('2026-12-02') == '2ND DECEMBER, 2026' and A._ordinal(11) == '11th' and A._ordinal(22) == '22nd'
 
