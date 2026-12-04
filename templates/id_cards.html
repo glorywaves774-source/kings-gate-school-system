@@ -1,0 +1,32 @@
+{% extends 'base.html' %}{% block title %}{{ title }} · Kings Gate International School{% endblock %}{% block page_heading %}{{ title }}{% endblock %}{% block content %}
+<div class="receipt-actions idc-controls">
+  <a class="btn ghost" href="{{ back_url }}">← Back</a>
+  {% if batch == 'students' %}<form method="get" class="idc-filter"><label>Class<select name="class_id"><option value="">All classes</option>{% for c in classes %}<option value="{{ c.id }}" {% if class_id == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></label><button class="btn secondary">Show</button></form>{% endif %}
+  <span class="muted">{{ cards|length }} card{{ '' if cards|length == 1 else 's' }} · front and back side by side, 5 to an A4 page. Print at 100% scale (no "fit to page").</span>
+  {% if cards %}<button class="btn primary" data-print>Print ID card{{ 's' if cards|length > 1 }}</button>{% endif %}
+</div>
+<div class="idc-sheet">
+{% for c in cards %}
+<div class="idc-pair">
+  <article class="idc idc-front" style="--stripe:{{ c.stripe }};--stripe-ink:{{ c.ink }}" aria-label="{{ c.kind }} ID card front: {{ c.name }}">
+    <header class="idc-head">{% with crest_class='idc-crest', crest_id='idc' ~ loop.index %}{% include '_crest.svg' %}{% endwith %}<div><b>KINGS GATE INTERNATIONAL SCHOOL</b><small>Saboba · Northern Region · Ghana</small></div></header>
+    <div class="idc-kind">{{ c.kind|upper }} IDENTITY CARD</div>
+    <div class="idc-body">
+      <div class="idc-photo">{% if c.photo %}<img src="{{ url_for('private_passport_photo',photo_path=c.photo) }}" alt="Photograph of {{ c.name }}">{% else %}<span>{{ c.name.split()|map('first')|join('')|upper }}</span>{% endif %}</div>
+      <div class="idc-info">
+        <p class="idc-name">{{ c.name }}</p>
+        <p class="idc-number">{{ 'Admission No.' if c.kind == 'Student' else 'Staff No.' }} <b>{{ c.number }}</b></p>
+        <dl>{% for k,v in c.lines %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+      </div>
+    </div>
+    <footer class="idc-foot"><span>Valid until <b>{{ c.expires }}</b></span><span>Raising Leaders, Building Futures</span></footer>
+  </article>
+  <article class="idc idc-back" style="--stripe:{{ c.stripe }}" aria-label="{{ c.kind }} ID card back: {{ c.name }}">
+    <dl class="idc-backinfo">{% for k,v in c.back %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}<dt>Issued</dt><dd>{{ c.issued }}</dd></dl>
+    <p class="idc-return">This card is the property of Kings Gate International School and must be shown on request. If found, please return to: Private Mail Bag, Saboba. Tel 0244648071 / 0544154300.</p>
+    <div class="idc-sign"><span></span><small>Headteacher’s signature</small></div>
+  </article>
+</div>
+{% else %}<div class="panel"><p class="muted">No {{ 'active pupils' if batch == 'students' else 'staff records' }} to make cards for.</p></div>{% endfor %}
+</div>
+{% endblock %}
