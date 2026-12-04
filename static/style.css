@@ -192,3 +192,18 @@ th,td{padding-left:12px;padding-right:12px}
 .class-actions[open]{min-width:240px}
 .class-actions form{margin-top:10px;display:grid;gap:8px}
 @media print{.receipt-delete{display:none!important}}
+
+/* Dashboard tiles: one solid colour per tile (white text needs >=4.5:1 contrast; gold uses dark text) */
+.stat-card.tile{border:0;color:#fff}
+.stat-card.tile .stat-icon{background:#ffffff26;color:#fff}
+.stat-card.tile .stat-label{color:#fff}
+.stat-card.tile small{color:#ffffffe6}
+.stat-card.t-green{background:linear-gradient(135deg,#0f5e38,#15774a)}
+.stat-card.t-blue{background:linear-gradient(135deg,#1b4a8a,#2a63ad)}
+.stat-card.t-pink{background:linear-gradient(135deg,#8e1a59,#ad2d74)}
+.stat-card.t-orange{background:linear-gradient(135deg,#8f3a06,#ad4e10)}
+.stat-card.t-teal{background:linear-gradient(135deg,#0a5560,#107079)}
+.stat-card.t-gold{background:linear-gradient(135deg,#f2bd12,#f7d457);color:#211a2d}
+.stat-card.t-gold .stat-icon{background:#211a2d14;color:#211a2d}
+.stat-card.t-gold .stat-label,.stat-card.t-gold small{color:#211a2d}
+@media print{.stat-card.tile{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
