@@ -19,3 +19,11 @@ def test_arrears_tile():
     assert 'Fee arrears' in page and f"GH₵ {totals['balance']:,.2f}" in page and 'overdue' in page and '/fees/arrears' in page
     assert totals['balance'] >= 380
     assert 'Fee arrears' not in Agent('at_teacher').get('/dashboard').get_data(as_text=True)
+
+
+def test_accountant_sees_fee_tiles_on_fees_page():
+    add_user('at_acct', 'Accountant')
+    ag = Agent('at_acct')
+    page = ag.get('/fees').get_data(as_text=True)
+    assert 'Fee arrears' in page and 'Fees collected' in page and '/fees/arrears' in page
+    assert ag.get('/dashboard').status_code == 403   # dashboard stays closed to Accountants

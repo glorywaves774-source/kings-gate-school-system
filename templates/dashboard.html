@@ -18,18 +18,7 @@
 <strong>{{ attendance_today }}</strong>
 <small>{% if attendance_today %}{{ present_today }} present or late{% else %}Not yet marked today{% endif %}</small>
 </div>
-  {% if show_fees %}<div class="stat-card tile t-gold">
-<span class="stat-icon gold-bg">₵</span>
-<span class="stat-label">Fees collected</span>
-<strong>GH₵ {{ '%.2f'|format(fees_month) }}</strong>
-<small>This month, to date</small>
-</div>
-  <a class="stat-card tile t-red" href="{{ url_for('fees_arrears') }}">
-<span class="stat-icon">!</span>
-<span class="stat-label">Fee arrears</span>
-<strong>GH₵ {{ '{:,.2f}'.format(arrears.total) }}</strong>
-<small>{% if arrears.pupils %}{{ arrears.pupils }} pupil{{ '' if arrears.pupils == 1 else 's' }} owing · GH₵ {{ '{:,.2f}'.format(arrears.overdue) }} overdue{% else %}No outstanding invoices{% endif %}</small>
-</a>{% endif %}
+  {% if show_fees %}{% include '_fee_tiles.html' %}{% endif %}
 </div>
 
 <div class="dashboard-grid">

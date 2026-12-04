@@ -277,3 +277,5 @@ th,td{padding-left:12px;padding-right:12px}
 .rs-compact .rs-left{gap:2px}
 .rs-compact .rs-table col.c-subj{width:22%}
 .stat-card.t-red{background:linear-gradient(135deg,#8a1c2e,#a8293f)}
+.stat-grid.fee-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:760px){.stat-grid.fee-tiles{grid-template-columns:1fr}}

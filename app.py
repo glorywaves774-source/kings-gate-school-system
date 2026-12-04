@@ -489,11 +489,7 @@ def dashboard():
     att = conn.execute(att_sql, att_args).fetchone()
     attendance_today, present_today = att['total'], att['present']
     show_fees = user['role'] in {'Administrator', 'Proprietor', 'Headteacher'}
-    fees_month = conn.execute('SELECT COALESCE(SUM(amount),0) FROM fees WHERE payment_date>=? AND payment_date<=?', (today.replace(day=1).isoformat(), today.isoformat())).fetchone()[0] if show_fees else None
-    arrears = None
-    if show_fees:
-        _rows, _tot = _arrears_data()
-        arrears = {'total': _tot['balance'], 'overdue': _tot['overdue'], 'pupils': len(_rows)}
+    fees_month, arrears = _fee_tile_figures() if show_fees else (None, None)
     recent = conn.execute('SELECT s.*, c.name class_name ' + base + ' ORDER BY s.created_at DESC, s.id DESC LIMIT 8', scope_args).fetchall()
     return render_template('dashboard.html', total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
                            genders=genders, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
@@ -967,6 +963,13 @@ def fee_student_select():
       ORDER BY last_name,first_name LIMIT 100''',(f'%{q}%',f'%{q}%')).fetchall()
     return render_template('fee_student_select.html', students=rows, q=q)
 
+def _fee_tile_figures():
+    """Fees collected this month and the arrears summary, for the fee tiles on the dashboard and the Fees & Receipts page."""
+    today=date.today()
+    month=db().execute('SELECT COALESCE(SUM(amount),0) FROM fees WHERE payment_date>=? AND payment_date<=?',(today.replace(day=1).isoformat(),today.isoformat())).fetchone()[0]
+    rows,tot=_arrears_data()
+    return month,{'total':tot['balance'],'overdue':tot['overdue'],'pupils':len(rows)}
+
 @app.route('/fees')
 @roles_required('Administrator','Accountant','Proprietor','Headteacher')
 def fees_directory():
@@ -978,7 +981,8 @@ def fees_directory():
     total=db().execute('SELECT COALESCE(SUM(amount),0) FROM fees').fetchone()[0]
     match=db().execute('''SELECT COALESCE(SUM(f.amount),0) amt,COUNT(*) n FROM fees f JOIN students s ON s.id=f.student_id
       WHERE s.first_name||' '||s.last_name LIKE ? OR s.admission_no LIKE ? OR f.receipt_no LIKE ?''',(f'%{q}%',f'%{q}%',f'%{q}%')).fetchone()
-    return render_template('fees.html', fees=rows, q=q, total=total, match_total=match['amt'], match_count=match['n'], can_record=current_user()['role'] in {'Administrator','Accountant'})
+    fees_month, arrears = _fee_tile_figures()
+    return render_template('fees.html', fees=rows, q=q, total=total, match_total=match['amt'], match_count=match['n'], can_record=current_user()['role'] in {'Administrator','Accountant'}, fees_month=fees_month, arrears=arrears)
 
 @app.route('/export/students.xlsx')
 @roles_required(*STUDENT_ACCESS_ROLES)
