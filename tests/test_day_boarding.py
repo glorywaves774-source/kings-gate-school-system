@@ -58,4 +58,5 @@ def test_import_reads_day_or_boarding():
 def test_top_tiles_show_day_and_boarder_counts():
     add_user('db_tiles', 'Administrator')
     dash = Agent('db_tiles').get('/dashboard').get_data(as_text=True)
-    assert dash.count('class="tile-split"') == 5 and '⌂ Boarders <b>' in dash and '☀ Day <b>' in dash
+    assert dash.count('class="tile-split"') == 2 and 'New this month <b>' in dash and '♂ Boys <b>' in dash   # only on the Day and Boarding tiles
+    assert '⌂ Boarders <b>' not in dash
