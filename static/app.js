@@ -292,8 +292,10 @@ document.addEventListener('change', function (e) {
     var a = e.target.closest && e.target.closest('[data-copy]'); if (!a) return;
     var text = a.getAttribute('data-copy');
     function note(msg) { var t = document.createElement('div'); t.className = 'kg-ready ok'; t.setAttribute('role', 'status'); t.textContent = msg; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 4000); }
-    try { navigator.clipboard.writeText(text).then(function () { note('Index number ' + text + ' copied — paste it on the WAEC page.'); }, function () { note('Index number: ' + text); }); }
-    catch (x) { note('Index number: ' + text); }
+    var done = a.getAttribute('data-copy-note') || ('Index number ' + text + ' copied — paste it on the WAEC page.');
+    if (a.tagName === 'BUTTON') e.preventDefault();
+    try { navigator.clipboard.writeText(text).then(function () { note(done); }, function () { note(text); }); }
+    catch (x) { note(text); }
   });
 })();
 

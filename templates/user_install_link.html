@@ -1,0 +1,19 @@
+{% extends 'base.html' %}{% block title %}Install link · {{ u.full_name }} · Kings Gate International School{% endblock %}{% block page_heading %}Send the install link{% endblock %}{% block content %}
+<div class="receipt-actions"><a class="btn ghost" href="{{ url_for('users') }}">← User access</a></div>
+{% if pw_changed %}<div class="panel warn-panel"><p>A new temporary password was set for {{ u.full_name }} and sent in the message. Their old password no longer works, and they will choose their own when they sign in.</p></div>{% endif %}
+<section class="panel install-link-panel"><div class="il-grid"><div>
+<h3>{{ u.full_name }} <span class="muted">· {{ u.username }} · {{ u.role }}</span></h3>
+<p class="muted">This link opens a page that shows how to install the school system as an app, then the sign-in page with the username filled in. It contains no password.</p>
+<label>Install link<input id="install-link" value="{{ link }}" readonly></label><button class="btn ghost" type="button" data-copy="{{ link }}" data-copy-note="Install link copied.">Copy link</button> <button class="btn ghost" type="button" data-copy="{{ text }}" data-copy-note="Message copied — paste it into WhatsApp, SMS or email.">Copy message</button>
+<label>Message<textarea id="install-text" rows="5" readonly>{{ text }}</textarea></label>
+<div class="il-quick"><a class="btn wa-btn" href="{{ wa_url }}" target="_blank" rel="noopener">Open in WhatsApp</a><a class="btn ghost" href="{{ mail_url }}">Open in email app</a></div>
+<p class="muted small">“Open in WhatsApp” and “Open in email app” use the apps on this device: you press send yourself. Use the form below to send directly from the school system.</p>
+</div><div class="il-qr">{{ qr }}<small>Or scan this code with the phone's camera</small></div></div></section>
+<section class="panel il-send"><h3>Send from the school system</h3>
+<form method="post" class="stack il-form"><input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<div class="il-row"><label>Phone<input name="phone" inputmode="tel" value="{{ ('0' ~ u.phone[3:]) if u.phone else '' }}" placeholder="024 000 0000"></label><label>Email<input name="email" type="email" value="{{ u.email or '' }}"></label></div>
+<div class="il-channels"><label class="check"><input type="checkbox" name="by_whatsapp" value="1"> WhatsApp{% if not wa_ready %} <small class="muted">(not set up: goes by SMS)</small>{% endif %}</label>
+<label class="check"><input type="checkbox" name="by_sms" value="1" {{ 'checked' if u.phone }}> SMS{% if not sms_ready %} <small class="muted">(not set up yet)</small>{% endif %}</label>
+<label class="check"><input type="checkbox" name="by_email" value="1" {{ 'checked' if u.email }}> Email{% if not email_ready %} <small class="muted">(not set up yet)</small>{% endif %}</label></div>
+<label class="check"><input type="checkbox" name="new_password" value="1"> Set a new temporary password and include it in the message <small class="muted">(their current password stops working)</small></label>
+<button class="btn primary">Send the install link</button></form></section>{% endblock %}
