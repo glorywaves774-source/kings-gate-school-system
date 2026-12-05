@@ -1,6 +1,7 @@
 import os, io, csv, sqlite3, secrets, time, re, math, json, mimetypes, uuid
 from datetime import date, datetime, timedelta
 from functools import wraps
+from urllib.parse import quote
 from flask import Flask, render_template, request, redirect, url_for, flash, session, g, make_response, abort, send_file, jsonify, has_request_context
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
@@ -292,6 +293,8 @@ def init_db():
         conn.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
     if 'super_admin' not in user_cols:
         conn.execute('ALTER TABLE users ADD COLUMN super_admin INTEGER NOT NULL DEFAULT 0')
+    for col in ('phone', 'email'):      # where the install-app link is sent
+        if col not in user_cols: conn.execute(f'ALTER TABLE users ADD COLUMN {col} TEXT')
     for col, kind in (('totp_secret', 'TEXT'), ('totp_on', 'INTEGER NOT NULL DEFAULT 0'), ('totp_last', 'INTEGER NOT NULL DEFAULT 0'), ('recovery_json', 'TEXT')):
         if col not in user_cols: conn.execute(f'ALTER TABLE users ADD COLUMN {col} {kind}')   # two-step sign-in
     default_admin=conn.execute('SELECT id,password_hash FROM users WHERE username=?',('admin',)).fetchone()
@@ -484,7 +487,7 @@ def logout():
 
 @app.before_request
 def enforce_password_rotation():
-    if request.endpoint not in ({'login','change_password','logout','static'} | PWA_ENDPOINTS) and current_user() and current_user()['must_change_password']:
+    if request.endpoint not in ({'login','change_password','logout','static','install_page'} | PWA_ENDPOINTS) and current_user() and current_user()['must_change_password']:
         return redirect(url_for('change_password'))
 
 @app.before_request
@@ -1469,7 +1472,10 @@ def users():
                     if linked_student: child_ids.add(int(linked_student))
                     for child_id in child_ids:
                         conn.execute('INSERT OR IGNORE INTO parent_children(user_id,student_id) VALUES(?,?)',(cur.lastrowid,child_id))
+                phone_raw=f.get('phone','').strip(); email_raw=f.get('email','').strip()[:200]
+                conn.execute('UPDATE users SET phone=?,email=? WHERE id=?',(INT.normalize_phone(phone_raw) if phone_raw else None, email_raw if INT.valid_email(email_raw) else None, cur.lastrowid))
                 conn.commit(); audit('create','user',cur.lastrowid,f'{username} ({choice})'); flash('User account created. The user must change the temporary password at first sign-in. Parent accounts are linked to all selected children.','success')
+                return redirect(url_for('user_install_link',user_id=cur.lastrowid))
             except sqlite3.IntegrityError: flash('That username cannot be used. Choose another.','error')
         return redirect(url_for('users'))
     all_students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
@@ -4900,6 +4906,94 @@ def staff_from_subjects_page():
         flash(f'Staff & HR updated from Subjects & Teaching: {added} added, {updated} updated. Open each record to add phone, sex, qualifications and bank details.', 'success')
         return redirect(url_for('module_list', key='staff'))
     return render_template('staff_from_subjects.html', rows=rows)
+
+
+# -- install link for new users: sent by WhatsApp, SMS or email ------------------------------------------------
+def public_root():
+    """The address people should open, e.g. https://kings-gate-school-system.onrender.com (PUBLIC_URL wins when set)."""
+    configured = os.environ.get('PUBLIC_URL', '').strip().rstrip('/')
+    if configured.startswith(('https://', 'http://')): return configured
+    root = request.host_url.rstrip('/')
+    proto = (request.headers.get('X-Forwarded-Proto') or '').split(',')[0].strip().lower()
+    if root.startswith('http://') and (proto == 'https' or not re.match(r'http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$', root)):
+        root = 'https://' + root[len('http://'):]
+    return root
+
+def install_link_for(user):
+    return f"{public_root()}/install?u={quote(user['username'])}"
+
+def install_message(user, link, password=None):
+    first = (user['full_name'] or '').split()[0] if user['full_name'] else ''
+    lines = [f"Hello {first}, you now have access to the Kings Gate International School system.",
+             f"Install the app on your phone or computer: {link}",
+             f"Your username: {user['username']}"]
+    lines.append(f"Temporary password: {password} (you will choose your own when you first sign in)" if password
+                 else "Your password: the temporary one the school gave you. You will choose your own at first sign-in.")
+    return '\n'.join(lines)
+
+@app.route('/install')
+def install_page():
+    """How to install the system as an app. ?u=username fills in the username on the sign-in page."""
+    username = re.sub(r'[^A-Za-z0-9._@-]', '', request.args.get('u', ''))[:80]
+    return render_template('install.html', username=username, login_url=url_for('login', u=username) if username else url_for('login'),
+                           signed_in=bool(current_user()))
+
+@app.route('/users/<int:user_id>/install-link', methods=['GET', 'POST'])
+@roles_required('Administrator')
+def user_install_link(user_id):
+    conn = db()
+    u = conn.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone()
+    if not u or (is_super_admin(u) and not viewer_is_super()): abort(404)
+    link = install_link_for(u)
+    if request.method == 'POST':
+        phone_raw = request.form.get('phone', '').strip()
+        phone = (INT.normalize_phone(phone_raw) or '') if phone_raw else ''
+        email = request.form.get('email', '').strip()[:200]
+        if phone_raw and not phone: flash('That is not a valid Ghana mobile number.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
+        want = [c for c in ('whatsapp', 'sms', 'email') if request.form.get('by_' + c) == '1']
+        if phone != (u['phone'] or '') or email != (u['email'] or ''):
+            if email and not INT.valid_email(email): flash('That email address is not valid.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
+            conn.execute('UPDATE users SET phone=?,email=? WHERE id=?', (phone or None, email or None, user_id)); conn.commit()
+        if not want: flash('Tick WhatsApp, SMS or email to send the link.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
+        if ('whatsapp' in want or 'sms' in want) and not phone: flash('Enter a phone number for WhatsApp or SMS.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
+        if 'email' in want and not email: flash('Enter an email address to send by email.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
+        password = None
+        if request.form.get('new_password') == '1':
+            if u['id'] != current_user()['id'] and _guard_admin_account(u):
+                flash('Your account cannot change another Administrator\'s password.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
+            alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'
+            password = ''.join(secrets.choice(alphabet) for _ in range(10)) + secrets.choice('23456789') + secrets.choice('!#%+=?')
+            conn.execute('UPDATE users SET password_hash=?,must_change_password=1 WHERE id=?', (generate_password_hash(password), user_id)); conn.commit()
+            audit('update', 'user', user_id, f"New temporary password set for {u['username']} and sent with the install link")
+        text = install_message(u, link, password)
+        results = []
+        if 'whatsapp' in want:
+            try: res = send_whatsapp_or_sms('whatsapp', [(phone, text)])[0]
+            except INT.IntegrationError as exc: res = {'ok': False, 'error': str(exc), 'channel': 'whatsapp'}
+            results.append(('WhatsApp' if res.get('channel') == 'whatsapp' else 'SMS (WhatsApp not set up)', res)); _log_message(res.get('channel', 'whatsapp'), phone, 'Install link', text, res['ok'], res.get('ref', ''), res.get('error', ''))
+        if 'sms' in want:
+            try: res = INT.send_sms([(phone, text)])[0]
+            except INT.IntegrationError as exc: res = {'ok': False, 'error': str(exc)}
+            results.append(('SMS', res)); _log_message('sms', phone, 'Install link', text, res['ok'], res.get('ref', ''), res.get('error', ''))
+        if 'email' in want:
+            try: INT.send_email(email, 'Your access to the Kings Gate International School system', text + '\n\nKings Gate International School'); res = {'ok': True}
+            except INT.IntegrationError as exc: res = {'ok': False, 'error': str(exc)}
+            results.append(('Email', res)); _log_message('email', email, 'Install link', text, res['ok'], '', res.get('error', ''))
+        conn.commit()
+        ok = [n for n, r in results if r['ok']]; bad = [f"{n}: {r.get('error') or 'not sent'}" for n, r in results if not r['ok']]
+        audit('send', 'user', user_id, f"Install link for {u['username']} sent by {', '.join(ok) or 'nothing'}")
+        if ok: flash(f"Install link sent by {', '.join(ok)}.", 'success')
+        if bad: flash('Not sent — ' + '; '.join(bad) + '. You can use the WhatsApp button or copy the message instead.', 'error')
+        if password: session['install_pw_note'] = user_id      # one-time note that the password changed (the password itself is not kept)
+        return redirect(url_for('user_install_link', user_id=user_id))
+    u = conn.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone()
+    text = install_message(u, link)
+    st = INT.status()
+    pw_changed = session.pop('install_pw_note', None) == user_id
+    return render_template('user_install_link.html', u=u, link=link, text=text, qr=qr_svg(link, 180), pw_changed=pw_changed,
+                           wa_url=INT.whatsapp_link(u['phone'], text) if u['phone'] else f"https://wa.me/?text={quote(text)}",
+                           mail_url=f"mailto:{quote(u['email'] or '')}?subject={quote('Your access to the Kings Gate International School system')}&body={quote(text)}",
+                           sms_ready=st['sms']['ready'], email_ready=st['email']['ready'], wa_ready=whatsapp_ready())
 
 
 @app.errorhandler(404)

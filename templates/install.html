@@ -1,0 +1,12 @@
+{% extends 'base.html' %}{% block title %}Install the app · Kings Gate International School{% endblock %}{% block content %}
+<div class="login-wrap install-wrap"><div class="login-side"><div class="login-card">
+<div class="eyebrow">KINGS GATE INTERNATIONAL SCHOOL</div><h2>Install the school app</h2>
+<p class="muted">Put the school system on your phone or computer so it opens like an app, straight from your home screen.{% if username %} Your username is <b>{{ username }}</b>.{% endif %}</p>
+<div class="install-steps">
+<section><h3>Android phone or tablet (Chrome)</h3><ol><li>Open this page in <b>Chrome</b>.</li><li>Tap <b>Install app</b> when it appears at the bottom of the screen, or tap the <b>⋮</b> menu and choose <b>Install app</b> / <b>Add to Home screen</b>.</li></ol></section>
+<section><h3>iPhone or iPad (Safari)</h3><ol><li>Open this page in <b>Safari</b>.</li><li>Tap the <b>Share</b> button <span aria-hidden="true">⬆︎</span>, then <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol></section>
+<section><h3>Computer (Chrome or Edge)</h3><ol><li>Click the <b>install</b> icon <span aria-hidden="true">⊕</span> at the right of the address bar, then <b>Install</b>.</li></ol></section>
+</div>
+<p class="muted small">Then open the app and sign in with your username and the temporary password the school gave you. You will be asked to choose your own password.</p>
+<a class="btn primary full" href="{{ login_url }}">{{ 'Go to the system' if signed_in else 'Open the sign-in page' }} <span>→</span></a>
+</div></div></div>{% endblock %}
