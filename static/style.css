@@ -396,3 +396,23 @@ th,td{padding-left:12px;padding-right:12px}
 .results-send{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;padding:16px 22px}
 .comms-links{display:flex;justify-content:flex-end;margin-bottom:12px}.wa-link{display:inline-block;margin-left:8px;font-size:13px;color:#128c4a}
 .bank-letter{margin-bottom:24px}.bank-letter p{line-height:1.6}.letter-date{text-align:right}@media print{.bank-letter{break-after:page}}
+.badge-count{display:inline-block;min-width:18px;padding:0 6px;border-radius:9px;background:#c0392b;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center}
+.msg-form textarea{width:100%}.msg-form .check{display:flex;gap:8px;align-items:center;font-weight:400}.msg-form .inline{display:flex;gap:8px;align-items:center}
+.seg-links{display:flex;gap:4px}.seg-links a{padding:4px 12px;border-radius:14px;border:1px solid #ddd;text-decoration:none;color:inherit;font-size:13px}.seg-links a.active{background:#50106e;color:#fff;border-color:#50106e}
+.conv-list{list-style:none;margin:0;padding:0}.conv-list li{border-bottom:1px solid #eee}.conv-list li>a{display:flex;flex-direction:column;gap:2px;padding:12px 16px;text-decoration:none;color:inherit}
+.conv-list li.unread>a{background:#f6effa}.conv-list li.muted{padding:16px}.conv-snippet{color:#555;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat{display:flex;flex-direction:column;gap:10px;margin-bottom:16px}.bubble{max-width:78%;padding:10px 14px;border-radius:14px;background:#f2f2f5}.bubble.mine{align-self:flex-end;background:#efe3f7}
+.bubble p{margin:4px 0 0;white-space:pre-wrap}.bubble-head{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.bubble-head small{color:#777}
+.work-list{list-style:none;margin:0;padding:0}.work-list li{padding:12px 0;border-bottom:1px solid #eee}.work-list p{margin:6px 0;white-space:pre-wrap}
+.work-tag{font-size:11px;font-weight:700;text-transform:uppercase;padding:2px 8px;border-radius:10px;background:#e8f1fb;color:#1d5fa8}.work-assign .work-tag{background:#fdf0e1;color:#a65c00}
+.work-due{font-size:12px;font-weight:700;color:#a65c00}
+.qr-box{display:flex;gap:20px;align-items:center;flex-wrap:wrap;margin:8px 0 12px}.qr-box svg{border:1px solid #ddd;border-radius:8px}.secret-key{font-size:15px;letter-spacing:1px;word-break:break-all}
+.recovery-codes{columns:2;font-size:16px}.recovery-codes li{margin:4px 0}.twostep-wrap{grid-template-columns:1fr;max-width:480px;margin:40px auto}
+.register-title{display:flex;flex-direction:column;align-items:center;gap:2px;margin-bottom:12px}.register-title span{font-size:13px;letter-spacing:.5px}
+table.register{border-collapse:collapse;font-size:12px}table.register th,table.register td{border:1px solid #bbb;padding:3px 4px;text-align:center}
+table.register .reg-name{text-align:left;white-space:nowrap}.reg-day span{display:block;font-weight:400;font-size:10px;color:#666}
+table.register .closed{background:#eee}.reg-mark.m-absent{color:#c0392b;font-weight:700}.reg-mark.m-late{color:#a65c00}.reg-mark.m-authorised-absence{color:#1d5fa8}
+.reg-key{font-size:12px;margin-top:8px}.census-sheet h3{margin:18px 0 6px}.census-level td{background:#f6effa}
+@media print{.register-sheet{font-size:10px}table.register{font-size:9px}}
+.receipt-sheet.register-sheet{max-width:none;width:auto}
+.work-list li{padding:12px 16px}.panel .chat{padding-top:4px}

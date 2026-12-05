@@ -1,0 +1,16 @@
+{% extends 'base.html' %}{% block title %}Two-step sign-in · Kings Gate International School{% endblock %}{% block page_heading %}Two-step sign-in{% endblock %}{% block content %}
+{% if codes %}<section class="panel warn-panel"><h3>Your recovery codes</h3><p>Each code works once if you lose your phone. Write them down or print this page now — they will not be shown again.</p>
+<ol class="recovery-codes">{% for c in codes %}<li><code>{{ c }}</code></li>{% endfor %}</ol><button class="btn secondary no-print" data-print>Print codes</button></section>{% endif %}
+{% if on %}
+<section class="panel"><h3>✓ Two-step sign-in is on</h3><p class="muted">After your password you will be asked for a code from your authenticator app. {{ codes_left }} recovery code{{ '' if codes_left == 1 else 's' }} left.</p>
+<form method="post" class="filter-bar"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><label>Your password<input type="password" name="password" autocomplete="current-password" required></label>
+<button class="btn secondary" name="action" value="codes">Make new recovery codes</button><button class="btn danger" name="action" value="disable">Turn off</button></form></section>
+{% else %}
+<section class="panel twostep-setup"><h3>Protect your account with a code from your phone</h3>
+<p>Even if someone learns your password, they cannot sign in without your phone.</p>
+<ol><li>Install an authenticator app on your phone: <b>Google Authenticator</b>, <b>Microsoft Authenticator</b> or <b>Authy</b> (free).</li>
+<li>In the app, tap <b>+</b> and scan this code.</li></ol>
+<div class="qr-box">{{ qr }}<p class="muted">Can't scan? Enter this key in the app:<br><code class="secret-key">{{ secret }}</code></p></div>
+<ol start="3"><li>Type the 6-digit code the app shows.</li></ol>
+<form method="post" class="filter-bar"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label><button class="btn primary" name="action" value="enable">Turn on two-step sign-in</button></form></section>
+{% endif %}{% endblock %}

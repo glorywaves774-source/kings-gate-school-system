@@ -236,6 +236,11 @@ def init_db():
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL REFERENCES students(id), parent_user_id INTEGER NOT NULL REFERENCES users(id), subject TEXT NOT NULL, started_by INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS conversation_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, sender_id INTEGER, body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS conversation_reads (conversation_id INTEGER NOT NULL, user_id INTEGER NOT NULL, last_read_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conversation_id, user_id));
+    CREATE INDEX IF NOT EXISTS idx_conv_parent ON conversations(parent_user_id);
+    CREATE INDEX IF NOT EXISTS idx_conv_msgs ON conversation_messages(conversation_id);
     CREATE TABLE IF NOT EXISTS fee_adjustments (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL REFERENCES students(id), invoice_no TEXT NOT NULL,
       kind TEXT NOT NULL, amount REAL NOT NULL CHECK(amount > 0), reason TEXT NOT NULL, created_by INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS promotions (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by INTEGER,
@@ -284,6 +289,8 @@ def init_db():
         conn.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
     if 'super_admin' not in user_cols:
         conn.execute('ALTER TABLE users ADD COLUMN super_admin INTEGER NOT NULL DEFAULT 0')
+    for col, kind in (('totp_secret', 'TEXT'), ('totp_on', 'INTEGER NOT NULL DEFAULT 0'), ('totp_last', 'INTEGER NOT NULL DEFAULT 0'), ('recovery_json', 'TEXT')):
+        if col not in user_cols: conn.execute(f'ALTER TABLE users ADD COLUMN {col} {kind}')   # two-step sign-in
     default_admin=conn.execute('SELECT id,password_hash FROM users WHERE username=?',('admin',)).fetchone()
     if default_admin and check_password_hash(default_admin[1], 'ChangeMe123!'):
         conn.execute('UPDATE users SET must_change_password=1 WHERE id=?',(default_admin[0],))
@@ -451,6 +458,9 @@ def login():
         password_ok = check_password_hash(user['password_hash'] if user else _DUMMY_HASH, supplied_password)
         if user and password_ok:
             conn.execute('DELETE FROM login_attempts WHERE username=?', (username,)); conn.commit()
+            if user['totp_on']:   # second step: a code from the authenticator app
+                session.clear(); session['pending_2fa'] = user['id']; session['pending_at'] = time.time(); session['csrf'] = secrets.token_hex(32)
+                return redirect(url_for('login_two_step'))
             session.clear(); session.permanent = True; session['user_id'] = user['id']; session['pwv'] = _pw_fingerprint(user['password_hash']); session['csrf'] = secrets.token_hex(32)
             audit('login','user',user['id'],'Successful sign-in')
             return redirect(url_for('change_password') if user['must_change_password'] else home_url(user))
@@ -1527,7 +1537,7 @@ def portal():
         except (ValueError,TypeError): payload={}
         item=dict(row); item['payload']=payload; lessons.append(item)
     momo=conn.execute('SELECT * FROM momo_payments WHERE student_id=? ORDER BY id DESC LIMIT 10',(student_id,)).fetchall()
-    return render_template('portal.html',momo=momo,momo_names=INT.NETWORK_NAMES,student=student,children=children,payments=payments,invoices=invoices,attendance=attendance,results=results,lessons=lessons,portal_role=user['role'])
+    return render_template('portal.html',class_work=_portal_class_work(student['class_name']),momo=momo,momo_names=INT.NETWORK_NAMES,student=student,children=children,payments=payments,invoices=invoices,attendance=attendance,results=results,lessons=lessons,portal_role=user['role'])
 
 @app.route('/change-password', methods=['GET','POST'])
 @login_required
@@ -1635,7 +1645,7 @@ def audit_page():
 # intentionally marked as configuration-dependent and are not simulated.
 MODULES = {
  'staff': {'label':'Staff & HR','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Staff profiles, employment, qualifications, responsibilities and leave records. Payroll calculations require a separately configured payroll policy.','fields':[
-  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
+  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
  'subjects': {'label':'Subjects & Teaching','roles':{'Administrator','Headteacher'},'description':'Subject catalogue and class allocation records.','fields':[
   ('subject_name','Subject name','text',True),('subject_code','Subject code','text',False),('class_name','Class','class',True),('teacher_name','Assigned teacher','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
  'attendance': {'label':'Student Attendance','roles':{'Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher'},'description':'Record attendance by date and class. Staff assigned to a class are restricted to that class.','fields':[
@@ -1779,6 +1789,7 @@ def _save_module_record(key, record_id=None):
             if same_period and overlaps and payload.get('room') and old.get('room','').strip().casefold()==payload.get('room','').strip().casefold():
                 raise ValueError('This room is already booked for an overlapping lesson.')
     _v3_validate(key,payload,record_id)
+    _gap_validate(key,payload,record_id)
     title_key=next((x[0] for x in cfg['fields'] if x[0] in {'full_name','subject_name','event_name','announcement_title','book_title','item_name','description','applicant_name','request_title','route_name','vehicle_registration','document_title','assessment_name','staff_name'}),None)
     title=str(_v3_title(key,payload) or payload.get(title_key) or cfg['label'])[:200]
     student_id=None
@@ -2184,6 +2195,8 @@ def _v3_title(key, p):
             'conduct': lambda: f"{p.get('academic_year','')} · {p.get('term','')} · {p.get('conduct','')}",
             'leave': lambda: f"{p.get('staff_name','')} · {p.get('leave_type','')} leave",
             'payroll': lambda: f"{p.get('staff_name','')} · {p.get('pay_month','')}",
+            'lesson-plans': lambda: f"{p.get('class_name','')} · {p.get('subject_name','')} · week ending {p.get('week_ending','')} · {p.get('plan_status','')}",
+            'class-work': lambda: f"{p.get('work_type','')}: {p.get('title','')} · {p.get('class_name','')} {p.get('subject_name','')}",
             'fee-structure': lambda: f"{p.get('item_name','')} · {p.get('class_name','')} {p.get('term','')}",
             'scholarships': lambda: f"Scholarship · {p.get('discount_value','')}{'%' if p.get('discount_type')=='Percentage' else ' GHS'}",
             'refunds': lambda: f"Refund · GH₵ {_num(p.get('amount_cedis')):.2f}",
@@ -3936,6 +3949,473 @@ def health_check():
 
 @app.errorhandler(403)
 def forbidden(_): return render_template('error.html', code=403, message='Your account does not have permission to view this page.'),403
+# -- teacher-parent messages -----------------------------------------------------------------------------
+MESSAGE_LEADERS = ('Administrator', 'Proprietor', 'Headteacher', 'Accountant')
+PORTAL_ROLES = ('Parent/Guardian', 'Student')
+
+def can_message(user=None):
+    user = user or current_user()
+    if not user: return False
+    if user['role'] in PORTAL_ROLES or user['role'] in MESSAGE_LEADERS: return True
+    return user['role'] in TEACHER_ROLES and bool(class_scope(user))
+
+def _shown_name(row_name, is_super):
+    return HIDDEN_NAME if is_super and not viewer_is_super() else row_name
+
+def _conversation_scope(user):
+    """SQL condition and arguments for the conversations this user may read."""
+    if user['role'] in PORTAL_ROLES: return 'c.parent_user_id=?', [user['id']]
+    if user['role'] in MESSAGE_LEADERS: return '1=1', []
+    sc = class_scope(user) if user['role'] in TEACHER_ROLES else None
+    if not sc: return '0=1', []
+    return f'cl.name IN {_in(sc)}', list(sc)
+
+def _conversations_for(user, conversation_id=None):
+    where, args = _conversation_scope(user)
+    if conversation_id is not None: where += ' AND c.id=?'; args = args + [conversation_id]
+    sql = f'''SELECT c.*, s.first_name, s.last_name, s.admission_no, s.guardian_phone, cl.name class_name, p.full_name parent_name, p.role parent_role,
+              (SELECT COUNT(*) FROM conversation_messages m WHERE m.conversation_id=c.id AND m.sender_id<>?
+                 AND m.id>COALESCE((SELECT last_read_id FROM conversation_reads r WHERE r.conversation_id=c.id AND r.user_id=?),0)) unread,
+              (SELECT body FROM conversation_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) last_body
+              FROM conversations c JOIN students s ON s.id=c.student_id LEFT JOIN classes cl ON cl.id=s.class_id JOIN users p ON p.id=c.parent_user_id
+              WHERE {where} ORDER BY c.last_at DESC, c.id DESC LIMIT 300'''
+    return db().execute(sql, [user['id'], user['id']] + args).fetchall()
+
+def unread_message_count():
+    u = current_user()
+    if not u or not can_message(u): return 0
+    try: return sum(1 for r in _conversations_for(u) if r['unread'])
+    except sqlite3.Error: return 0
+app.jinja_env.globals.update(unread_message_count=unread_message_count, can_message=can_message)
+
+def _mark_read(conversation_id, user_id):
+    last = db().execute('SELECT MAX(id) FROM conversation_messages WHERE conversation_id=?', (conversation_id,)).fetchone()[0] or 0
+    db().execute('INSERT INTO conversation_reads(conversation_id,user_id,last_read_id) VALUES(?,?,?) ON CONFLICT(conversation_id,user_id) DO UPDATE SET last_read_id=excluded.last_read_id',
+                 (conversation_id, user_id, last))
+
+def _clean_message(subject_required=True):
+    subject = ' '.join(request.form.get('subject', '').split())[:150]
+    body = request.form.get('body', '').strip()[:4000]
+    if subject_required and len(subject) < 3: raise ValueError('Give the message a short subject.')
+    if not body: raise ValueError('Write a message before sending.')
+    return subject, body
+
+def _staff_students(user):
+    sc = class_scope(user) if user['role'] in TEACHER_ROLES else None
+    sql = "SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active'"
+    args = []
+    if sc is not None: sql += f' AND c.name IN {_in(sc)}'; args = list(sc)
+    return db().execute(sql + ' ORDER BY c.id,s.last_name,s.first_name', args).fetchall()
+
+def _parent_accounts(student_id):
+    return db().execute("""SELECT id,full_name FROM users WHERE active=1 AND role='Parent/Guardian'
+                           AND (id IN (SELECT user_id FROM parent_children WHERE student_id=?) OR student_id=?) ORDER BY id""", (student_id, student_id)).fetchall()
+
+@app.route('/messages', methods=['GET', 'POST'])
+@login_required
+def messages_inbox():
+    user = current_user()
+    if not can_message(user): abort(403)
+    portal = user['role'] in PORTAL_ROLES
+    conn = db()
+    if portal:
+        ids = _portal_linked_ids(user)
+        choices = conn.execute(f"SELECT s.id,s.admission_no,s.first_name,s.last_name,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id IN {_in(ids)} ORDER BY s.first_name", ids).fetchall() if ids else []
+    else:
+        choices = _staff_students(user)
+    if request.method == 'POST':
+        try:
+            sid = request.form.get('student_id', '')
+            if not sid.isdigit() or int(sid) not in {c['id'] for c in choices}: raise ValueError('Choose a pupil from the list.')
+            subject, body = _clean_message()
+            sid = int(sid)
+            recipients = [user['id']] if portal else [p['id'] for p in _parent_accounts(sid)]
+            if not recipients: raise ValueError("This pupil's parent does not have a portal account yet. Send an SMS from Send messages, or create a parent account in User access.")
+            first = None
+            for parent_id in recipients:
+                cur = conn.execute('INSERT INTO conversations(student_id,parent_user_id,subject,started_by) VALUES(?,?,?,?)', (sid, parent_id, subject, user['id']))
+                conn.execute('INSERT INTO conversation_messages(conversation_id,sender_id,body) VALUES(?,?,?)', (cur.lastrowid, user['id'], body))
+                _mark_read(cur.lastrowid, user['id']); first = first or cur.lastrowid
+            conn.commit(); audit('create', 'conversation', first, f'Message about pupil {sid}: {subject}')
+            flash('Message sent.' if len(recipients) == 1 else f'Message sent to {len(recipients)} parent accounts.', 'success')
+            return redirect(url_for('conversation_view', conversation_id=first))
+        except ValueError as exc:
+            flash(str(exc), 'error')
+    rows = _conversations_for(user)
+    show = request.args.get('show', '')
+    if show == 'unread': rows = [r for r in rows if r['unread']]
+    return render_template('messages.html', rows=rows, choices=choices, portal=portal, show=show,
+                           preselect=request.args.get('student_id', ''))
+
+@app.route('/messages/<int:conversation_id>', methods=['GET', 'POST'])
+@login_required
+def conversation_view(conversation_id):
+    user = current_user()
+    if not can_message(user): abort(403)
+    found = _conversations_for(user, conversation_id)
+    if not found: abort(404)
+    conv = found[0]; conn = db()
+    if request.method == 'POST':
+        try:
+            _, body = _clean_message(subject_required=False)
+            conn.execute('INSERT INTO conversation_messages(conversation_id,sender_id,body) VALUES(?,?,?)', (conversation_id, user['id'], body))
+            conn.execute('UPDATE conversations SET last_at=CURRENT_TIMESTAMP WHERE id=?', (conversation_id,))
+            _mark_read(conversation_id, user['id']); conn.commit()
+            note = ''
+            if user['role'] not in PORTAL_ROLES and request.form.get('alert') == '1' and conv['guardian_phone']:
+                text = f"Kings Gate International School: you have a new message about {conv['first_name']} in the parent portal. Sign in to read it."
+                res = send_whatsapp_or_sms(request.form.get('channel', 'sms'), [(conv['guardian_phone'], text)])[0]
+                _log_message(res.get('channel', 'sms'), conv['guardian_phone'], 'Portal message alert', text, res['ok'], res.get('ref', ''), res.get('error', ''))
+                conn.commit(); note = ' The parent was alerted by text.' if res['ok'] else ' The text alert could not be sent: ' + str(res.get('error', ''))
+            flash('Reply sent.' + note, 'success')
+            return redirect(url_for('conversation_view', conversation_id=conversation_id))
+        except ValueError as exc:
+            flash(str(exc), 'error')
+    msgs = conn.execute('SELECT m.*,u.full_name,u.role,u.super_admin FROM conversation_messages m LEFT JOIN users u ON u.id=m.sender_id WHERE m.conversation_id=? ORDER BY m.id', (conversation_id,)).fetchall()
+    items = [{'mine': m['sender_id'] == user['id'], 'name': _shown_name(m['full_name'] or 'School office', m['super_admin']), 'role': m['role'],
+              'body': m['body'], 'at': m['created_at']} for m in msgs]
+    _mark_read(conversation_id, user['id']); conn.commit()
+    return render_template('conversation.html', c=conv, items=items, portal=user['role'] in PORTAL_ROLES)
+
+
+# -- lesson plans, class notes and assignments ----------------------------------------------------------
+TEACHING_ROLES = {'Administrator', 'Proprietor', 'Headteacher', 'Class Teacher', 'Subject Teacher', 'Teacher'}
+PLAN_APPROVERS = ('Administrator', 'Headteacher')
+MODULES['lesson-plans'] = {'label': 'Lesson plans', 'roles': set(TEACHING_ROLES), 'class_scoped': True,
+  'description': 'Weekly lesson plans (lesson notes) in the standards-based curriculum layout. Teachers write a plan and set it to Submitted; the headteacher approves it or returns it with a comment. Approved plans are locked.',
+  'fields': [('class_name', 'Class', 'class', True), ('subject_name', 'Subject', 'text', True), ('week_ending', 'Week ending', 'date', True),
+             ('academic_year', 'Academic year', 'text', True), ('term', 'Term', 'select:Term 1|Term 2|Term 3', True),
+             ('strand', 'Strand', 'text', True), ('sub_strand', 'Sub-strand', 'text', False), ('content_standard', 'Content standard', 'text', False),
+             ('indicators', 'Indicators', 'textarea', False), ('core_competencies', 'Core competencies', 'text', False),
+             ('resources', 'Teaching and learning resources', 'textarea', False), ('activities', 'Lesson activities (starter, main, reflection)', 'textarea', True),
+             ('assessment', 'Assessment', 'textarea', False), ('teacher_name', 'Teacher', 'text', False),
+             ('plan_status', 'Status', 'select:Draft|Submitted|Approved|Returned', True), ('head_comment', 'Headteacher comment', 'textarea', False)]}
+MODULES['class-work'] = {'label': 'Class notes & assignments', 'roles': set(TEACHING_ROLES), 'class_scoped': True,
+  'description': 'Notes and assignments for a class. Items set to Published appear in the parent and pupil portal for that class.',
+  'fields': [('class_name', 'Class', 'class', True), ('subject_name', 'Subject', 'text', True), ('work_type', 'Type', 'select:Assignment|Class notes', True),
+             ('title', 'Title', 'text', True), ('details', 'Notes or instructions', 'textarea', True), ('link', 'Link to material (optional)', 'text', False),
+             ('date_given', 'Date given', 'date', True), ('due_date', 'Due date (assignments)', 'date', False), ('max_score', 'Marks (optional)', 'number', False),
+             ('publish_status', 'Show in portal', 'select:Published|Hidden', True)]}
+CLASS_SCOPED_KEYS.update({'lesson-plans', 'class-work'})
+
+def _prior_payload(record_id):
+    if not record_id: return {}
+    row = db().execute('SELECT payload_json FROM school_records WHERE id=?', (record_id,)).fetchone()
+    try: return json.loads(row['payload_json']) if row else {}
+    except (ValueError, TypeError): return {}
+
+def _gap_validate(key, payload, record_id):
+    user = current_user()
+    if key == 'lesson-plans':
+        prior = _prior_payload(record_id)
+        status, before = payload.get('plan_status'), prior.get('plan_status')
+        if user['role'] not in PLAN_APPROVERS:
+            if before == 'Approved': raise ValueError('This plan has been approved and is locked. Ask the headteacher to return it if it needs changes.')
+            if status in ('Approved', 'Returned') and status != before:
+                raise ValueError('Only the headteacher can approve or return a lesson plan. Set it to Submitted when it is ready.')
+            payload['head_comment'] = prior.get('head_comment', '')
+        if status == 'Returned' and not payload.get('head_comment'):
+            raise ValueError('Add a comment saying what to change before returning a plan.')
+        if status == 'Approved':
+            payload['approved_by'] = prior.get('approved_by') if before == 'Approved' else (HIDDEN_NAME if viewer_is_super() else user['full_name'])
+            payload['approved_on'] = prior.get('approved_on') if before == 'Approved' else date.today().isoformat()
+        if not payload.get('teacher_name'):
+            payload['teacher_name'] = prior.get('teacher_name') or (HIDDEN_NAME if viewer_is_super() else user['full_name'])
+        payload['event_date'] = payload['week_ending']
+    elif key == 'class-work':
+        link = payload.get('link', '')
+        if link and not re.match(r'https?://\S+$', link): raise ValueError('The link must start with http:// or https://')
+        if payload.get('work_type') == 'Assignment':
+            if not payload.get('due_date'): raise ValueError('Give the assignment a due date.')
+            if payload['due_date'] < payload['date_given']: raise ValueError('The due date cannot be before the date given.')
+        payload['event_date'] = payload['date_given']
+
+def _portal_class_work(class_name):
+    out = []
+    if not class_name: return out
+    for row in db().execute("SELECT * FROM school_records WHERE module_key='class-work' AND class_name=? ORDER BY COALESCE(event_date,created_at) DESC,id DESC LIMIT 60", (class_name,)).fetchall():
+        try: p = json.loads(row['payload_json'])
+        except (ValueError, TypeError): continue
+        if p.get('publish_status') == 'Published': out.append(p)
+    return out
+
+
+# -- two-step sign-in (authenticator app codes, RFC 6238) ---------------------------------------------
+import base64 as _b64, hmac as _hmac, struct as _struct
+from markupsafe import Markup
+
+def totp_code(secret, step):
+    key = _b64.b32decode(secret + '=' * (-len(secret) % 8))
+    h = _hmac.new(key, _struct.pack('>Q', step), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return '%06d' % ((_struct.unpack('>I', h[o:o + 4])[0] & 0x7fffffff) % 1000000)
+
+def totp_check(secret, code, last_step=0):
+    """The time step the code belongs to (within one step either side), or None. A step already used is refused."""
+    code = re.sub(r'\D', '', code or '')
+    if len(code) != 6 or not secret: return None
+    now = int(time.time() // 30)
+    for step in (now - 1, now, now + 1):
+        if step > (last_step or 0) and _hmac.compare_digest(totp_code(secret, step), code): return step
+    return None
+
+def qr_svg(text, size=220):
+    from reportlab.graphics.barcode.qr import QrCodeWidget
+    w = QrCodeWidget(text); w.qr.make()
+    n = w.qr.getModuleCount(); border = 4; total = n + 2 * border
+    rects = ''.join(f'<rect x="{c + border}" y="{r + border}" width="1" height="1"/>'
+                    for r, row in enumerate(w.qr.modules) for c, dark in enumerate(row) if dark)
+    return Markup(f'<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" width="{size}" height="{size}" role="img" aria-label="QR code">'
+                  f'<rect width="{total}" height="{total}" fill="#fff"/><g fill="#000">{rects}</g></svg>')
+
+def _hash_code(code): return hashlib.sha256(re.sub(r'[^A-Z0-9]', '', code.upper()).encode()).hexdigest()
+
+def _new_recovery_codes():
+    alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    codes = ['-'.join(''.join(secrets.choice(alphabet) for _ in range(4)) for _ in range(2)) for _ in range(8)]
+    return codes, json.dumps([_hash_code(c) for c in codes])
+
+def _use_recovery_code(user, code):
+    try: stored = json.loads(user['recovery_json'] or '[]')
+    except (ValueError, TypeError): stored = []
+    h = _hash_code(code or '')
+    if len(re.sub(r'[^A-Z0-9]', '', (code or '').upper())) != 8 or h not in stored: return False
+    stored.remove(h)
+    db().execute('UPDATE users SET recovery_json=? WHERE id=?', (json.dumps(stored), user['id'])); return True
+
+def _finish_sign_in(user):
+    session.clear(); session.permanent = True; session['user_id'] = user['id']; session['pwv'] = _pw_fingerprint(user['password_hash']); session['csrf'] = secrets.token_hex(32)
+    audit('login', 'user', user['id'], 'Successful sign-in')
+    return redirect(url_for('change_password') if user['must_change_password'] else home_url(user))
+
+@app.route('/login/two-step', methods=['GET', 'POST'])
+def login_two_step():
+    uid, started = session.get('pending_2fa'), session.get('pending_at', 0)
+    if not uid or time.time() - started > 300:
+        session.clear(); flash('Sign in again to continue.', 'warning'); return redirect(url_for('login'))
+    conn = db(); user = conn.execute('SELECT * FROM users WHERE id=? AND active=1', (uid,)).fetchone()
+    if not user or not user['totp_on']: session.clear(); return redirect(url_for('login'))
+    if request.method == 'POST':
+        code = request.form.get('code', '').strip()[:40]
+        step = totp_check(user['totp_secret'], code, user['totp_last'])
+        if step:
+            conn.execute('UPDATE users SET totp_last=? WHERE id=?', (step, uid)); conn.commit()
+            return _finish_sign_in(user)
+        if _use_recovery_code(user, code):
+            conn.commit(); flash('You signed in with a recovery code. That code cannot be used again.', 'warning')
+            return _finish_sign_in(user)
+        session['pending_tries'] = session.get('pending_tries', 0) + 1
+        if session['pending_tries'] >= 5:
+            session.clear(); flash('Too many wrong codes. Sign in again.', 'error'); return redirect(url_for('login'))
+        flash('That code is not right. Check the time on your phone and try the newest code.', 'error')
+    return render_template('two_step_verify.html')
+
+@app.route('/account/two-step', methods=['GET', 'POST'])
+@login_required
+def two_step_setup():
+    user = current_user(); conn = db(); codes = None
+    if request.method == 'POST':
+        action = request.form.get('action', '')
+        if action == 'enable' and not user['totp_on']:
+            secret = session.get('totp_setup')
+            step = totp_check(secret, request.form.get('code', ''))
+            if not secret or not step: flash('That code did not match. Scan the QR code again and enter the newest 6-digit code.', 'error')
+            else:
+                codes, stored = _new_recovery_codes()
+                conn.execute('UPDATE users SET totp_secret=?,totp_on=1,totp_last=?,recovery_json=? WHERE id=?', (secret, step, stored, user['id'])); conn.commit()
+                session.pop('totp_setup', None); audit('update', 'user', user['id'], 'Turned on two-step sign-in')
+                flash('Two-step sign-in is on. Keep the recovery codes below somewhere safe.', 'success')
+        elif action in ('disable', 'codes') and user['totp_on']:
+            if not check_password_hash(user['password_hash'], request.form.get('password', '')[:1024]):
+                flash('Your password is not correct.', 'error')
+            elif action == 'disable':
+                conn.execute('UPDATE users SET totp_secret=NULL,totp_on=0,totp_last=0,recovery_json=NULL WHERE id=?', (user['id'],)); conn.commit()
+                audit('update', 'user', user['id'], 'Turned off two-step sign-in'); flash('Two-step sign-in is off.', 'success')
+                return redirect(url_for('two_step_setup'))
+            else:
+                codes, stored = _new_recovery_codes()
+                conn.execute('UPDATE users SET recovery_json=? WHERE id=?', (stored, user['id'])); conn.commit()
+                audit('update', 'user', user['id'], 'New two-step recovery codes'); flash('New recovery codes made. The old ones no longer work.', 'success')
+        user = conn.execute('SELECT * FROM users WHERE id=?', (user['id'],)).fetchone()
+    qr = secret = None
+    if not user['totp_on']:
+        secret = session.get('totp_setup')
+        if not secret: secret = _b64.b32encode(secrets.token_bytes(20)).decode().rstrip('='); session['totp_setup'] = secret
+        from urllib.parse import quote
+        uri = f"otpauth://totp/{quote('Kings Gate School')}:{quote(user['username'])}?secret={secret}&issuer={quote('Kings Gate School')}&digits=6&period=30"
+        qr = qr_svg(uri)
+    try: left = len(json.loads(user['recovery_json'] or '[]'))
+    except (ValueError, TypeError): left = 0
+    return render_template('two_step_setup.html', on=bool(user['totp_on']), qr=qr, secret=secret, codes=codes, codes_left=left)
+
+@app.route('/users/<int:user_id>/two-step-reset', methods=['POST'])
+@roles_required('Administrator')
+def user_two_step_reset(user_id):
+    u = db().execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone()
+    if not u or (is_super_admin(u) and not viewer_is_super()): abort(404)
+    if u['id'] != current_user()['id'] and _guard_admin_account(u): flash('Your account cannot change another Administrator account.', 'error')
+    else:
+        db().execute('UPDATE users SET totp_secret=NULL,totp_on=0,totp_last=0,recovery_json=NULL WHERE id=?', (user_id,)); db().commit()
+        audit('update', 'user', user_id, f"Reset two-step sign-in for {u['username']}")
+        flash(f"Two-step sign-in removed for {u['full_name']}. They can sign in with their password and set it up again.", 'success')
+    return redirect(url_for('users'))
+
+
+# -- GES attendance register -----------------------------------------------------------------------------
+REGISTER_MARKS = {'Present': '✓', 'Late': 'L', 'Absent': '✗', 'Authorised absence': 'E'}
+
+def _register_data(class_name, month):
+    y, m = int(month[:4]), int(month[5:])
+    first = date(y, m, 1); days = []
+    d = first
+    while d.month == m:
+        if d.weekday() < 5: days.append(d)
+        d += timedelta(days=1)
+    conn = db()
+    pupils = conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,s.gender FROM students s JOIN classes c ON c.id=s.class_id WHERE c.name=? AND s.status='Active' ORDER BY s.gender DESC,s.last_name,s.first_name", (class_name,)).fetchall()
+    marks = {}
+    for row in conn.execute("SELECT student_id,event_date,payload_json FROM school_records WHERE module_key='attendance' AND class_name=? AND event_date LIKE ?", (class_name, month + '-%')).fetchall():
+        try: st = json.loads(row['payload_json']).get('attendance_status')
+        except (ValueError, TypeError): continue
+        marks[(row['student_id'], row['event_date'])] = st
+    open_days = {d for (_, d) in marks}
+    rows = []
+    for p in pupils:
+        cells = [marks.get((p['id'], d.isoformat())) for d in days]
+        present = sum(1 for c in cells if c in ('Present', 'Late')); absent = sum(1 for c in cells if c == 'Absent'); excused = sum(1 for c in cells if c == 'Authorised absence')
+        marked = present + absent + excused
+        rows.append({'p': p, 'cells': cells, 'present': present, 'absent': absent, 'excused': excused, 'pct': round(present * 100 / marked) if marked else None})
+    day_totals = [sum(1 for r in rows if r['cells'][i] in ('Present', 'Late')) for i in range(len(days))]
+    return days, rows, day_totals, open_days
+
+@app.route('/attendance/register')
+@roles_required('Administrator', 'Proprietor', 'Accountant', 'Headteacher', 'Class Teacher', 'Subject Teacher', 'Teacher')
+def attendance_register():
+    user = current_user(); sc = class_scope(user)
+    classes = [r['name'] for r in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall() if sc is None or r['name'] in sc]
+    if sc is not None and not classes: abort(403)
+    class_name = request.args.get('class_name', '').strip() or (classes[0] if classes else '')
+    month = request.args.get('month', date.today().strftime('%Y-%m')).strip()
+    if class_name and class_name not in classes: abort(403)
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month): abort(400)
+    days, rows, day_totals, open_days = _register_data(class_name, month) if class_name else ([], [], [], set())
+    label = datetime.strptime(month + '-01', '%Y-%m-%d').strftime('%B %Y')
+    if request.args.get('format') == 'xlsx':
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, Alignment, PatternFill
+        wb = Workbook(); ws = wb.active; ws.title = 'Register'
+        ws.append(['KINGS GATE INTERNATIONAL SCHOOL']); ws.append([f'Attendance register · {class_name} · {label}']); ws.append([])
+        ws.append(['#', 'Admission no.', 'Pupil', 'Sex'] + [d.strftime('%a %d') for d in days] + ['Present', 'Absent', 'Excused', '%'])
+        for c in ws[4]: c.font = Font(bold=True); c.alignment = Alignment(horizontal='center', text_rotation=90 if c.column > 4 and c.column <= 4 + len(days) else 0)
+        short = {'Present': 'P', 'Late': 'L', 'Absent': 'A', 'Authorised absence': 'E'}
+        for i, r in enumerate(rows, 1):
+            ws.append([i, r['p']['admission_no'], f"{r['p']['last_name']}, {r['p']['first_name']}", (r['p']['gender'] or '')[:1]]
+                      + [short.get(c, '') for c in r['cells']] + [r['present'], r['absent'], r['excused'], r['pct'] if r['pct'] is not None else ''])
+        ws.append(['', '', 'Present each day', ''] + day_totals)
+        grey = PatternFill('solid', fgColor='EEEEEE')
+        for j, d in enumerate(days):
+            if d.isoformat() not in open_days:
+                for row in ws.iter_rows(min_row=5, max_row=4 + len(rows), min_col=5 + j, max_col=5 + j):
+                    for cell in row: cell.fill = grey
+        ws.column_dimensions['C'].width = 28
+        ws.append([]); ws.append(['Key: P present, L late, A absent, E excused (authorised). Grey columns: no register taken.'])
+        out = io.BytesIO(); wb.save(out); out.seek(0)
+        return send_file(out, as_attachment=True, download_name=f"register-{class_name.replace(' ', '-')}-{month}.xlsx",
+                         mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return render_template('attendance_register.html', classes=classes, class_name=class_name, month=month, label=label, days=days, rows=rows,
+                           day_totals=day_totals, open_days=open_days, marks=REGISTER_MARKS)
+
+
+# -- annual school census --------------------------------------------------------------------------------
+def census_level(class_name):
+    r = class_rank(class_name)
+    if r is None: return 'Other'
+    if r < 10: return 'Pre-school (Creche, Nursery, KG)'
+    if r <= 16: return 'Primary (Basic 1-6)'
+    return 'JHS (Basic 7-9)'
+
+CENSUS_LEVELS = ['Pre-school (Creche, Nursery, KG)', 'Primary (Basic 1-6)', 'JHS (Basic 7-9)', 'Other']
+
+def census_data():
+    conn = db(); today = date.today()
+    year_start = date(today.year if today.month >= 9 else today.year - 1, 9, 1)
+    classes = conn.execute('SELECT id,name FROM classes WHERE active=1').fetchall()
+    classes = sorted(classes, key=lambda c: (class_rank(c['name']) is None, class_rank(c['name']) or 0, c['name']))
+    pupils = conn.execute("SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active'").fetchall()
+    by_class = []
+    for c in classes:
+        ps = [p for p in pupils if p['class_id'] == c['id']]
+        by_class.append({'name': c['name'], 'level': census_level(c['name']), 'boys': sum(p['gender'] == 'Male' for p in ps),
+                         'girls': sum(p['gender'] == 'Female' for p in ps), 'total': len(ps),
+                         'boarders': sum((p['residence'] or '') == 'Boarding' for p in ps)})
+    levels = []
+    for lv in CENSUS_LEVELS:
+        cs = [c for c in by_class if c['level'] == lv]
+        if cs: levels.append({'name': lv, 'classes': cs, 'boys': sum(c['boys'] for c in cs), 'girls': sum(c['girls'] for c in cs), 'total': sum(c['total'] for c in cs)})
+    # ages on 1 September of the school year, by level and sex
+    ages = {}
+    for p in pupils:
+        lv = census_level(p['class_name'])
+        try:
+            b = date.fromisoformat(p['dob']); age = year_start.year - b.year - ((year_start.month, year_start.day) < (b.month, b.day))
+        except (TypeError, ValueError): age = None
+        key = 'Unknown' if age is None else (f'{age}' if 2 <= age <= 18 else ('Under 2' if age < 2 else 'Over 18'))
+        cell = ages.setdefault(key, {l: {'Male': 0, 'Female': 0} for l in CENSUS_LEVELS})
+        if p['gender'] in ('Male', 'Female'): cell[lv][p['gender']] += 1
+    order = lambda k: (-1 if k == 'Under 2' else 99 if k == 'Over 18' else 100 if k == 'Unknown' else int(k))
+    age_rows = [{'age': k, 'cells': ages[k]} for k in sorted(ages, key=order)]
+    new_admissions = [p for p in pupils if (p['admission_date'] or '') >= year_start.isoformat()]
+    staff = []
+    for r in _records('staff'):
+        p = r['payload']
+        if p.get('employment_status', 'Active') in ('Active', 'On leave'): staff.append(p)
+    def count(pred): return {'Male': sum(1 for s in staff if pred(s) and s.get('gender') == 'Male'), 'Female': sum(1 for s in staff if pred(s) and s.get('gender') == 'Female'),
+                             'all': sum(1 for s in staff if pred(s))}
+    teaching = lambda s: s.get('staff_type') == 'Teaching' or (not s.get('staff_type') and 'teach' in (s.get('position') or '').lower())
+    staff_rows = [('Teaching staff', count(teaching)), ('  of whom trained', count(lambda s: teaching(s) and s.get('trained') == 'Trained')),
+                  ('  of whom untrained', count(lambda s: teaching(s) and s.get('trained') == 'Untrained')),
+                  ('Non-teaching staff', count(lambda s: not teaching(s))), ('All staff', count(lambda s: True))]
+    teachers = staff_rows[0][1]['all']
+    totals = {'boys': sum(p['gender'] == 'Male' for p in pupils), 'girls': sum(p['gender'] == 'Female' for p in pupils), 'total': len(pupils),
+              'no_gender': sum(p['gender'] not in ('Male', 'Female') for p in pupils), 'no_dob': sum(not p['dob'] for p in pupils),
+              'boarders': sum((p['residence'] or '') == 'Boarding' for p in pupils), 'day': sum((p['residence'] or '') == 'Day' for p in pupils),
+              'new_boys': sum(p['gender'] == 'Male' for p in new_admissions), 'new_girls': sum(p['gender'] == 'Female' for p in new_admissions), 'new': len(new_admissions),
+              'classrooms': len(classes), 'teachers': teachers, 'ptr': round(len(pupils) / teachers, 1) if teachers else None,
+              'per_class': round(len(pupils) / len(classes), 1) if classes else None}
+    missing_staff = sum(1 for s in staff if not s.get('gender') or not s.get('staff_type'))
+    return {'levels': levels, 'age_rows': age_rows, 'staff_rows': staff_rows, 'totals': totals, 'year': f'{year_start.year}/{year_start.year + 1}',
+            'census_date': year_start.strftime('%d %B %Y'), 'missing_staff': missing_staff}
+
+@app.route('/reports/census')
+@roles_required('Administrator', 'Proprietor', 'Headteacher', 'Accountant')
+def school_census():
+    data = census_data()
+    if request.args.get('format') == 'xlsx':
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook(); ws = wb.active; ws.title = 'Enrolment'
+        ws.append(['KINGS GATE INTERNATIONAL SCHOOL · Annual School Census summary', '', '', '', data['year']]); ws.append([])
+        ws.append(['Level', 'Class', 'Boys', 'Girls', 'Total', 'Boarders']); [setattr(c, 'font', Font(bold=True)) for c in ws[3]]
+        for lv in data['levels']:
+            for c in lv['classes']: ws.append([lv['name'], c['name'], c['boys'], c['girls'], c['total'], c['boarders']])
+            ws.append([lv['name'] + ' total', '', lv['boys'], lv['girls'], lv['total']]); [setattr(c, 'font', Font(bold=True)) for c in ws[ws.max_row]]
+        t = data['totals']; ws.append(['School total', '', t['boys'], t['girls'], t['total'], t['boarders']])
+        ws2 = wb.create_sheet('Age'); ws2.append([f"Pupils by age on {data['census_date']}"])
+        head = ['Age']; [head.extend([lv + ' boys', lv + ' girls']) for lv in CENSUS_LEVELS[:3]]; ws2.append(head)
+        for r in data['age_rows']:
+            row = [r['age']]; [row.extend([r['cells'][lv]['Male'], r['cells'][lv]['Female']]) for lv in CENSUS_LEVELS[:3]]; ws2.append(row)
+        ws3 = wb.create_sheet('Staff & facilities'); ws3.append(['Staff', 'Male', 'Female', 'Total'])
+        for name, c in data['staff_rows']: ws3.append([name.strip(), c['Male'], c['Female'], c['all']])
+        ws3.append([]); ws3.append(['Classrooms (active classes)', t['classrooms']]); ws3.append(['Pupils per class', t['per_class']])
+        ws3.append(['Pupil-teacher ratio', t['ptr']]); ws3.append(['New admissions this year', t['new_boys'], t['new_girls'], t['new']])
+        ws3.append(['Day pupils', t['day']]); ws3.append(['Boarders', t['boarders']])
+        out = io.BytesIO(); wb.save(out); out.seek(0)
+        audit('export', 'census', None, 'Annual School Census summary')
+        return send_file(out, as_attachment=True, download_name=f"school-census-{data['year'].replace('/', '-')}.xlsx",
+                         mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return render_template('census.html', d=data, levels=CENSUS_LEVELS[:3])
+
+
 @app.errorhandler(404)
 def missing(_): return render_template('error.html', code=404, message='The requested record or page was not found.'),404
 @app.errorhandler(400)
