@@ -441,3 +441,6 @@ tr.del-pending td{background:#fff4e5}.status-pill.bad{background:#fde8e8;color:#
 .il-form label.check{display:flex!important;flex-direction:row!important;align-items:center;gap:8px;grid-template-columns:none!important;width:auto}
 .il-form label.check small{display:inline}.il-form label.check input{width:auto;margin:0}.il-form>button{align-self:flex-start;width:auto}
 .staff-grid{grid-template-columns:repeat(5,minmax(0,1fr))}@media (max-width:1100px){.staff-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media (max-width:760px){.staff-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* New admission fees */
+.af-form{padding:18px 22px}.af-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin:8px 0 14px}
+.af-classes{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 14px}.af-top label,.af-classes label{display:flex;flex-direction:column;gap:4px;font-weight:600}

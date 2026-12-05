@@ -1,3 +1,11 @@
+# New admission fees
+
+- **Fees → New admission fees** (Administrator, Accountant, Proprietor): set the fees newly admitted pupils pay (admission fee, forms, uniform, books…) for every class on one page, with one amount for all classes or a different amount per class. A table shows, class by class, what a new pupil and a continuing pupil pay for the term and the difference.
+- Every fee item now has **Who pays**: all pupils, new admissions only, or continuing pupils only. Items entered before keep counting for all pupils.
+- **Generate invoices** bills each pupil the right fees: a pupil pays new-admission fees on the first term they are billed, if they were admitted for that academic year (from 1 May before it starts); after that they pay continuing fees. The result lists who was billed at new-admission fees, and the invoice says "Term fees (new admission)".
+- **Bill fees** on a pupil's page bills just that pupil, for example right after admitting them.
+- Database: `fee_invoices.new_admission`, added automatically at start-up.
+
 # Version 14.5 - administrators can edit and delete users
 
 - **User access** now has an **Edit** link on every account. The Administrator can change the full name, username, role, assigned class(es) and linked student, and can set a new temporary password (the person must change it at next sign-in).
