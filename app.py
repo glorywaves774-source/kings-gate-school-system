@@ -236,6 +236,9 @@ def init_db():
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS report_delete_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, record_id INTEGER NOT NULL, student_id INTEGER NOT NULL, requested_by INTEGER,
+      reason TEXT NOT NULL, snapshot_json TEXT, status TEXT NOT NULL DEFAULT 'Pending', decided_by INTEGER, decided_at TEXT, decision_note TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL REFERENCES students(id), parent_user_id INTEGER NOT NULL REFERENCES users(id), subject TEXT NOT NULL, started_by INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS conversation_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, sender_id INTEGER, body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS conversation_reads (conversation_id INTEGER NOT NULL, user_id INTEGER NOT NULL, last_read_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conversation_id, user_id));
@@ -1073,6 +1076,132 @@ def report_cards():
             _c['position']=1+sum(1 for o in _group if o['average']>_c['average']); _c['of']=len(_group)
     classes=[c for c in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall() if _sc is None or c['name'] in _sc]
     return render_template('report_cards.html',cards=cards,classes=classes,class_filter=class_filter,year=year,term=term,generated=date.today().isoformat(),grade_note=_scale_note(_scale))
+
+
+# -- correcting academic reports: wrongly entered marks are deleted with a reason ----------------------------
+# Teachers ask for a deletion and give the reason; an Administrator approves (the mark is deleted) or declines it.
+# Administrators delete directly but must also give a reason. Every deletion and its reason go into the audit log.
+REPORT_DELETE_ROLES = ('Administrator', 'Headteacher', 'Class Teacher', 'Subject Teacher', 'Teacher')
+DELETE_FIELDS = ('subject_name', 'assessment_type', 'score', 'maximum_score', 'academic_year', 'term', 'event_date')
+
+def _assessment_rows(student_id, year='', term=''):
+    pending = {r['record_id']: r for r in db().execute("SELECT r.*,u.full_name requester FROM report_delete_requests r LEFT JOIN users u ON u.id=r.requested_by WHERE r.student_id=? AND r.status='Pending'", (student_id,)).fetchall()}
+    out = []
+    for r in db().execute("SELECT * FROM school_records WHERE module_key='assessments' AND student_id=? ORDER BY event_date,id", (student_id,)).fetchall():
+        try: p = json.loads(r['payload_json'])
+        except (ValueError, TypeError): p = {}
+        if year and p.get('academic_year') != year: continue
+        if term and p.get('term') != term: continue
+        out.append({'id': r['id'], 'p': p, 'created_at': r['created_at'], 'request': pending.get(r['id'])})
+    return out
+
+def pending_delete_requests():
+    u = current_user()
+    if not u or u['role'] != 'Administrator': return 0
+    try: return db().execute("SELECT COUNT(*) FROM report_delete_requests WHERE status='Pending'").fetchone()[0]
+    except sqlite3.Error: return 0
+app.jinja_env.globals['pending_delete_requests'] = pending_delete_requests
+
+def _delete_marks(gone, st, reason, how):
+    conn = db()
+    for r in gone: conn.execute("DELETE FROM school_records WHERE id=? AND module_key='assessments'", (r['id'],))
+    audit('delete', 'assessment', st['id'], f"{how} {len(gone)} mark(s) from the report of {st['first_name']} {st['last_name']}. Reason: {reason}. Marks: "
+          + json.dumps([{k: r['p'].get(k) for k in DELETE_FIELDS} for r in gone], ensure_ascii=False)[:3200])
+
+def _clean_reason():
+    reason = ' '.join(request.form.get('reason', '').split())[:500]
+    if len(reason) < 10: raise ValueError('Give the reason for the deletion (at least 10 characters), for example "Score typed as 9 instead of 90".')
+    return reason
+
+@app.route('/report-cards/<int:student_id>/entries', methods=['GET', 'POST'])
+@roles_required(*REPORT_DELETE_ROLES)
+def report_entries(student_id):
+    """Every mark behind one pupil's report, so a wrongly entered one (or the whole report) can be removed, with a reason."""
+    user = current_user(); admin = user['role'] == 'Administrator'
+    st = db().execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?', (student_id,)).fetchone()
+    if not st: abort(404)
+    sc = class_scope(user)
+    if sc is not None and st['class_name'] not in sc: abort(403)
+    year = request.values.get('academic_year', '').strip(); term = request.values.get('term', '').strip()
+    if term and term not in ('Term 1', 'Term 2', 'Term 3'): abort(400)
+    rows = _assessment_rows(student_id, year, term)
+    if request.method == 'POST':
+        ids = {r['id'] for r in rows}
+        chosen = ids if request.form.get('scope') == 'all' else {int(x) for x in request.form.getlist('entry') if x.isdigit() and int(x) in ids}
+        try:
+            if not chosen: raise ValueError('Tick the marks to delete first.')
+            reason = _clean_reason()
+            if request.form.get('confirm') != '1': raise ValueError('Tick the box to confirm.')
+            picked = [r for r in rows if r['id'] in chosen]
+            if admin:
+                _delete_marks(picked, st, reason, 'Deleted')
+                db().execute("UPDATE report_delete_requests SET status='Approved',decided_by=?,decided_at=CURRENT_TIMESTAMP,decision_note=? WHERE status='Pending' AND record_id IN (" + ','.join('?' * len(chosen)) + ')',
+                             [user['id'], 'Deleted directly by an administrator'] + list(chosen))
+                db().commit()
+                flash(f"Deleted {len(picked)} mark{'' if len(picked) == 1 else 's'} from {st['first_name']}'s report.", 'success')
+                if request.form.get('scope') == 'all' or len(picked) == len(rows):
+                    return redirect(url_for('report_cards', class_name=st['class_name'] or '', academic_year=year, term=term))
+            else:
+                new = [r for r in picked if not r['request']]
+                for r in new:
+                    db().execute('INSERT INTO report_delete_requests(record_id,student_id,requested_by,reason,snapshot_json) VALUES(?,?,?,?,?)',
+                                 (r['id'], student_id, user['id'], reason, json.dumps({k: r['p'].get(k) for k in DELETE_FIELDS}, ensure_ascii=False)))
+                db().commit()
+                audit('request', 'assessment', student_id, f"Asked to delete {len(new)} mark(s) from the report of {st['first_name']} {st['last_name']}. Reason: {reason}")
+                flash(f"Request sent: an administrator will check the reason and delete {len(new)} mark{'' if len(new) == 1 else 's'}." if new else 'Those marks are already waiting for an administrator.', 'success')
+            return redirect(url_for('report_entries', student_id=student_id, academic_year=year, term=term))
+        except ValueError as exc:
+            flash(str(exc), 'error')
+    return render_template('report_entries.html', st=st, rows=rows, year=year, term=term, admin=admin)
+
+REQUEST_SQL = """SELECT r.*,s.first_name,s.last_name,s.admission_no,c.name class_name,u.full_name requester,u.super_admin req_super,d.full_name decider,d.super_admin dec_super
+  FROM report_delete_requests r JOIN students s ON s.id=r.student_id LEFT JOIN classes c ON c.id=s.class_id
+  LEFT JOIN users u ON u.id=r.requested_by LEFT JOIN users d ON d.id=r.decided_by WHERE r.status"""
+
+@app.route('/report-cards/delete-requests', methods=['GET', 'POST'])
+@roles_required('Administrator')
+def report_delete_requests():
+    """Teachers' requests to delete wrongly entered marks: approve (the mark is deleted) or decline, with a note."""
+    conn = db(); user = current_user()
+    if request.method == 'POST':
+        rid = request.form.get('request_id', ''); action = request.form.get('action', '')
+        req = conn.execute("SELECT * FROM report_delete_requests WHERE id=? AND status='Pending'", (int(rid) if rid.isdigit() else 0,)).fetchone()
+        note = ' '.join(request.form.get('note', '').split())[:300]
+        if not req or action not in ('approve', 'decline'): flash('That request has already been dealt with.', 'warning')
+        elif action == 'decline' and len(note) < 5: flash('Say why the request is declined, so the teacher knows.', 'error')
+        else:
+            st = conn.execute('SELECT * FROM students WHERE id=?', (req['student_id'],)).fetchone()
+            rec = conn.execute("SELECT * FROM school_records WHERE id=? AND module_key='assessments'", (req['record_id'],)).fetchone()
+            if action == 'approve' and rec:
+                try: p = json.loads(rec['payload_json'])
+                except (ValueError, TypeError): p = {}
+                requester = conn.execute('SELECT full_name FROM users WHERE id=?', (req['requested_by'],)).fetchone()
+                _delete_marks([{'id': rec['id'], 'p': p}], st, f"{req['reason']} (asked by {requester['full_name'] if requester else 'a teacher'})", 'Approved a request and deleted')
+            conn.execute('UPDATE report_delete_requests SET status=?,decided_by=?,decided_at=CURRENT_TIMESTAMP,decision_note=? WHERE id=?',
+                         ('Approved' if action == 'approve' else 'Declined', user['id'], note, req['id']))
+            if action == 'decline': audit('update', 'assessment', req['student_id'], f"Declined a request to delete a mark. Note: {note}")
+            conn.commit()
+            flash('Mark deleted.' if action == 'approve' else 'Request declined; the mark stays on the report.', 'success')
+        return redirect(url_for('report_delete_requests'))
+    def load(status, limit):
+        out = []
+        for r in conn.execute(REQUEST_SQL + status + f' ORDER BY r.id DESC LIMIT {limit}').fetchall():
+            try: snap = json.loads(r['snapshot_json'] or '{}')
+            except (ValueError, TypeError): snap = {}
+            out.append({'r': r, 's': snap, 'requester': HIDDEN_NAME if r['req_super'] and not viewer_is_super() else r['requester'],
+                        'decider': HIDDEN_NAME if r['dec_super'] and not viewer_is_super() else r['decider']})
+        return out
+    return render_template('report_delete_requests.html', pending=load("='Pending'", 300), done=load("<>'Pending'", 40))
+
+@app.route('/report-cards/my-delete-requests')
+@roles_required(*REPORT_DELETE_ROLES)
+def my_delete_requests():
+    rows = []
+    for r in db().execute(REQUEST_SQL + " IS NOT NULL AND r.requested_by=? ORDER BY r.id DESC LIMIT 100", (current_user()['id'],)).fetchall():
+        try: snap = json.loads(r['snapshot_json'] or '{}')
+        except (ValueError, TypeError): snap = {}
+        rows.append({'r': r, 's': snap, 'requester': '', 'decider': HIDDEN_NAME if r['dec_super'] and not viewer_is_super() else r['decider']})
+    return render_template('report_delete_requests.html', pending=[], done=rows, mine=True)
 
 @app.route('/export/students.csv')
 @login_required
