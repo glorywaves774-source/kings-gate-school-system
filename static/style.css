@@ -419,3 +419,9 @@ table.register .closed{background:#eee}.reg-mark.m-absent{color:#c0392b;font-wei
 .status-pill{display:inline-block;padding:2px 10px;border-radius:10px;background:#e8f1fb;color:#1d5fa8;font-size:12px;font-weight:700}.status-pill.good{background:#e3f5e9;color:#1e7b3c}
 @media (max-width:760px){.receipt-sheet.register-sheet{max-width:100%;min-width:0;overflow:hidden}.register-sheet .table-wrap{overflow-x:auto;max-width:100%}.receipt-actions{flex-wrap:wrap;gap:8px}.receipt-actions .idc-filter{flex-wrap:wrap;max-width:100%}}
 .ssnit-status{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:16px}.ssnit-table{font-size:13px}.ssnit-table td,.ssnit-table th{white-space:nowrap}
+.btn.small{padding:5px 10px;font-size:12px}.report-del{margin-left:6px}
+.del-bar{margin:16px 22px 20px}.del-bar .check{display:flex;gap:8px;align-items:center;margin:8px 0}.del-actions{display:flex;flex-wrap:wrap;gap:10px}
+.ghost-danger{background:transparent;color:#b3261e;border:1px solid #b3261e}.pad{padding:16px 22px}
+.del-bar .reason{display:flex;flex-direction:column;gap:4px;font-weight:600;margin:8px 0}.del-bar textarea{width:100%;font-weight:400}
+tr.del-pending td{background:#fff4e5}.status-pill.bad{background:#fde8e8;color:#b3261e}
+.decide-form{display:flex;flex-direction:column;gap:6px;min-width:220px}.decide-form input{width:100%}
