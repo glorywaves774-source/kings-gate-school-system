@@ -1,7 +1,7 @@
 <div class="stat-card tile t-gold">
 <span class="stat-icon gold-bg">₵</span>
 <span class="stat-label">Fees collected</span>
-<strong>GH₵ {{ '%.2f'|format(fees_month) }}</strong>
+<strong>GH₵ {{ '{:,.2f}'.format(fees_month) }}</strong>
 <small>This month, to date</small>
 </div>
   <a class="stat-card tile t-red" href="{{ url_for('fees_arrears') }}">
