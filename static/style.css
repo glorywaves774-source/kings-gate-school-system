@@ -421,3 +421,6 @@ table.register .closed{background:#eee}.reg-mark.m-absent{color:#c0392b;font-wei
 .btn.small{padding:5px 10px;font-size:12px}.report-del{margin-left:6px}
 .del-bar{margin:16px 22px 20px}.del-bar .check{display:flex;gap:8px;align-items:center;margin:8px 0}.del-actions{display:flex;flex-wrap:wrap;gap:10px}
 .ghost-danger{background:transparent;color:#b3261e;border:1px solid #b3261e}.pad{padding:16px 22px}
+.del-bar .reason{display:flex;flex-direction:column;gap:4px;font-weight:600;margin:8px 0}.del-bar textarea{width:100%;font-weight:400}
+tr.del-pending td{background:#fff4e5}.status-pill.bad{background:#fde8e8;color:#b3261e}
+.decide-form{display:flex;flex-direction:column;gap:6px;min-width:220px}.decide-form input{width:100%}
