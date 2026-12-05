@@ -2,7 +2,8 @@
 <div class="receipt-actions idc-controls">
   <a class="btn ghost" href="{{ back_url }}">← Back</a>
   {% if batch == 'students' %}<form method="get" class="idc-filter"><label>Class<select name="class_id"><option value="">All classes</option>{% for c in classes %}<option value="{{ c.id }}" {% if class_id == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></label><button class="btn secondary">Show</button></form>{% endif %}
-  <span class="muted">{{ cards|length }} card{{ '' if cards|length == 1 else 's' }} · front and back side by side, 5 to an A4 page. Print at 100% scale (no "fit to page").</span>
+  {% if batch %}{% set _ep = 'student_id_cards' if batch == 'students' else 'staff_id_cards' %}{% if due_only %}<a class="btn ghost" href="{{ url_for(_ep) }}">Show all cards</a>{% elif due_count %}<a class="btn primary" href="{{ url_for(_ep, due=1) }}">Due for renewal ({{ due_count }})</a>{% endif %}{% endif %}
+  <span class="muted">{% if due_only %}Cards due for renewal: expired, expiring within a month{% if batch == 'students' %}, or the pupil has moved up a stage{% endif %}. Printing them now gives the new dates. {% endif %}{{ cards|length }} card{{ '' if cards|length == 1 else 's' }} · front and back side by side, 5 to an A4 page. Print at 100% scale (no "fit to page").</span>
   {% if cards %}<button class="btn primary" data-print>Print ID card{{ 's' if cards|length > 1 }}</button>{% endif %}
 </div>
 <div class="idc-sheet">

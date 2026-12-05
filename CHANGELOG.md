@@ -1,5 +1,6 @@
 # Longer ID card validity
 
+- **Card dates renew themselves.** The system keeps each card's dates, so reprinting a card gives the same dates. When a card falls due (expired, expiring within a month, or the pupil has moved up a stage) the next print gets new dates automatically. The dashboard shows how many pupil and staff cards are due, and the ID card pages have a **Due for renewal** button that prints only those cards.
 - **Staff ID cards** are now valid for **3 years** from the day they are printed (for example printed 5 Dec 2026, valid until 4 Dec 2029).
 - **Pupils' ID cards** are valid until **31 July of the year the pupil finishes their current stage**: Kindergarten 2 for Nursery and KG, Basic 6 for primary, Basic 9 (BECE) for JHS. For example a Basic 1 pupil's card printed in 2026/2027 is valid until 31 Jul 2032, a Basic 7 pupil's until 31 Jul 2029. A new card with a new photograph is printed when the pupil moves up a stage. Pupils with no class keep a one-school-year card.
 
