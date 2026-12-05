@@ -3566,6 +3566,30 @@ def _card_validity(today=None):
     end=date(today.year+1 if today.month>=8 else today.year,7,31)
     return today.strftime('%d %b %Y'), end.strftime('%d %b %Y')
 
+STAFF_CARD_YEARS = 3
+# Pupils' cards last until they finish their current stage; a new card (with a new photograph) is printed as they move up.
+CARD_STAGES = (('Nursery', 'Kindergarten 1', 'Kindergarten 2'),
+               ('Basic 1', 'Basic 2', 'Basic 3', 'Basic 4', 'Basic 5', 'Basic 6'),
+               ('Basic 7', 'Basic 8', 'Basic 9'))
+
+def _staff_card_validity(today=None):
+    """Staff cards: three years from the day they are printed."""
+    today=today or date.today()
+    try: end=today.replace(year=today.year+STAFF_CARD_YEARS)
+    except ValueError: end=today.replace(year=today.year+STAFF_CARD_YEARS, day=28)   # 29 February
+    return today.strftime('%d %b %Y'), (end-timedelta(days=1)).strftime('%d %b %Y')
+
+def _student_card_validity(class_name, today=None):
+    """Pupils' cards: until 31 July of the year they finish their stage (KG2, Basic 6 or Basic 9). Unknown class: this school year."""
+    today=today or date.today()
+    year_end=today.year+1 if today.month>=8 else today.year
+    name=(class_name or '').strip().casefold()
+    for stage in CARD_STAGES:
+        names=[c.casefold() for c in stage]
+        if name in names:
+            year_end+=len(names)-1-names.index(name); break
+    return today.strftime('%d %b %Y'), date(year_end,7,31).strftime('%d %b %Y')
+
 def _ink_on(hex_colour):
     """Dark or white text, whichever reads better on the given background colour (WCAG contrast)."""
     h=hex_colour.lstrip('#'); rgb=[int(h[i:i+2],16)/255 for i in (0,2,4)]
@@ -3577,7 +3601,7 @@ def _card_date(value):
     except (TypeError,ValueError): return value or '—'
 
 def _student_card(s):
-    issued,expires=_card_validity()
+    issued,expires=_student_card_validity(s['class_name'])
     stream,colour=CLASS_GEMS.get((s['class_name'] or '').strip().lower(),('',''))
     dob=''
     if s['dob']:
@@ -3591,7 +3615,7 @@ def _student_card(s):
             'stripe':colour or '#50106e','ink':_ink_on(colour or '#50106e'),'issued':issued,'expires':expires}
 
 def _staff_card(r):
-    p=r['payload']; issued,expires=_card_validity()
+    p=r['payload']; issued,expires=_staff_card_validity()
     return {'kind':'Staff','name':p.get('full_name') or r['title'],'number':p.get('staff_number') or f"KGI-STF-{r['id']:04d}",'photo':p.get('passport_photo_path'),
             'lines':[('Position',p.get('position') or '—'),('Department',p.get('department') or '—'),('Phone',p.get('phone') or '—')],
             'back':[('Email',p.get('email') or '—'),('Employed since',_card_date(p.get('employment_date'))),('Qualifications',p.get('qualification') or '—')],

@@ -1,3 +1,8 @@
+# Longer ID card validity
+
+- **Staff ID cards** are now valid for **3 years** from the day they are printed (for example printed 5 Dec 2026, valid until 4 Dec 2029).
+- **Pupils' ID cards** are valid until **31 July of the year the pupil finishes their current stage**: Kindergarten 2 for Nursery and KG, Basic 6 for primary, Basic 9 (BECE) for JHS. For example a Basic 1 pupil's card printed in 2026/2027 is valid until 31 Jul 2032, a Basic 7 pupil's until 31 Jul 2029. A new card with a new photograph is printed when the pupil moves up a stage. Pupils with no class keep a one-school-year card.
+
 # Matron / Cook role
 
 - New role **Matron / Cook** for the boarding matron and kitchen staff. They see a read-only **Boarders** page (boarding pupils by class, girls and boys, parent's phone, printable), **Inventory & Stores** for food and supplies, the **School Calendar** and **My payslips**; nothing else (no student records, fees, payroll or staff). Administrators, the Proprietor, the Accountant and the Headteacher also see the Boarders page.
