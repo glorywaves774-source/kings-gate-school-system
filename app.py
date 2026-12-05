@@ -288,6 +288,9 @@ def init_db():
     if 'bece_year' not in student_cols:   # the BECE sitting (year) the pupil is a candidate for
         conn.execute('ALTER TABLE students ADD COLUMN bece_year INTEGER')
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_waec_index ON students(waec_index) WHERE waec_index IS NOT NULL AND waec_index<>''")
+    invoice_cols={r[1] for r in conn.execute('PRAGMA table_info(fee_invoices)').fetchall()}
+    if 'new_admission' not in invoice_cols:   # 1 when the invoice was billed at new-admission fees
+        conn.execute('ALTER TABLE fee_invoices ADD COLUMN new_admission INTEGER NOT NULL DEFAULT 0')
     user_cols={r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()}
     if 'must_change_password' not in user_cols:
         conn.execute('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
@@ -732,7 +735,7 @@ def student_new():
             if waec: conn.execute('UPDATE students SET waec_index=? WHERE id=?',(waec,sid))
             cls=conn.execute('SELECT name FROM classes WHERE id=?',(class_id,)).fetchone()
             conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)',(sid,cls['name'] if cls else '',date.today().year,'Current',f.get('status','Active')))
-            conn.commit(); audit('create','student',sid,adm); flash(f'Student record saved. Admission number: {adm}','success'); return redirect(url_for('student_detail', student_id=sid))
+            conn.commit(); audit('create','student',sid,adm); flash(f'Student record saved. Admission number: {adm}. To bill the new-admission fees, choose "Bill fees" on this page.','success'); return redirect(url_for('student_detail', student_id=sid))
     return render_template('student_form.html', student=None, classes=classes, admission_no=make_admission_no(), title='Register student', form=request.form)
 
 @app.route('/students/bece-index', methods=['GET','POST'])
@@ -2148,8 +2151,8 @@ MODULES['payroll'] = {'label':'Payroll','roles':{'Administrator','Proprietor','A
   'fields':[('staff_name','Staff member','text',True),('pay_month','Pay month (YYYY-MM)','text',True),('basic_salary','Basic salary (GHS)','number',True),('allowances','Allowances (GHS)','number',False),
   ('income_tax','Income tax / PAYE (GHS) — leave blank to work it out from the GRA bands','number',False),('other_deductions','Other deductions (GHS)','number',False),('payroll_status','Status','select:Draft|Approved|Paid',True),('notes','Notes','textarea',False)]}
 MODULES['fee-structure'] = {'label':'Fee Structures','roles':{'Administrator','Proprietor','Accountant'},
-  'description':'Set the fee items for each class, term and year. Use "Generate invoices" to create one invoice per student from these items.',
-  'fields':[('class_name','Class','class',True),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),('item_name','Fee item (for example Tuition)','text',True),('amount_cedis','Amount (GHS)','number',True),('due_date','Due date','date',False)]}
+  'description':'Set the fee items for each class, term and year, and who pays each one: all pupils, new admissions only or continuing pupils only. Use "New admission fees" to set the fees for newly admitted pupils in every class at once, and "Generate invoices" to bill each pupil.',
+  'fields':[('class_name','Class','class',True),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),('item_name','Fee item (for example Tuition)','text',True),('amount_cedis','Amount (GHS)','number',True),('payer','Who pays','select:All pupils|New admissions only|Continuing pupils only',False),('due_date','Due date','date',False)]}
 MODULES['scholarships'] = {'label':'Scholarships & Discounts','roles':{'Administrator','Proprietor','Headteacher','Accountant'},
   'description':'Discounts applied automatically when invoices are generated for the student.',
   'fields':[('student_id','Student','student',True),('academic_year','Academic year','text',True),('term','Applies to','select:All terms|Term 1|Term 2|Term 3',True),('discount_type','Discount type','select:Percentage|Fixed amount',True),
@@ -2304,8 +2307,9 @@ def _v3_validate(key, payload, record_id):
         if _num(payload.get('amount_cedis')) <= 0: raise ValueError('The fee amount must be greater than zero.')
         for r in _records('fee-structure'):
             p = r['payload']
-            if r['id'] != rid and p.get('class_name') == payload['class_name'] and p.get('academic_year') == payload['academic_year'] and p.get('term') == payload['term'] and _same_name(p.get('item_name'), payload['item_name']):
-                raise ValueError('This fee item already exists for that class, year and term.')
+            if r['id'] != rid and p.get('class_name') == payload['class_name'] and p.get('academic_year') == payload['academic_year'] and p.get('term') == payload['term'] and _same_name(p.get('item_name'), payload['item_name']) and fee_payer(p) == fee_payer(payload):
+                raise ValueError('This fee item already exists for that class, year, term and group of pupils.')
+        payload['payer'] = fee_payer(payload)
         if payload.get('due_date'): payload['event_date'] = payload['due_date']
     elif key == 'scholarships':
         value = _num(payload.get('discount_value'))
@@ -2349,7 +2353,7 @@ def _v3_title(key, p):
             'ssnit-payments': lambda: f"{p.get('scheme','')} · {p.get('pay_month','')} · GHS {_num(p.get('amount_cedis')):,.2f}",
             'lesson-plans': lambda: f"{p.get('class_name','')} · {p.get('subject_name','')} · week ending {p.get('week_ending','')} · {p.get('plan_status','')}",
             'class-work': lambda: f"{p.get('work_type','')}: {p.get('title','')} · {p.get('class_name','')} {p.get('subject_name','')}",
-            'fee-structure': lambda: f"{p.get('item_name','')} · {p.get('class_name','')} {p.get('term','')}",
+            'fee-structure': lambda: f"{p.get('item_name','')} · {p.get('class_name','')} {p.get('term','')}" + ('' if fee_payer(p) == 'All pupils' else f" · {fee_payer(p)}"),
             'scholarships': lambda: f"Scholarship · {p.get('discount_value','')}{'%' if p.get('discount_type')=='Percentage' else ' GHS'}",
             'refunds': lambda: f"Refund · GH₵ {_num(p.get('amount_cedis')):.2f}",
             'terms': lambda: f"{p.get('academic_year','')} · {p.get('term','')}",
@@ -2745,38 +2749,155 @@ def _scholarship_discount(student_id, year, term, total):
         discount += total * value / 100 if p.get('discount_type') == 'Percentage' else value
     return round(min(discount, total), 2)
 
+FEE_PAYERS = ('All pupils', 'New admissions only', 'Continuing pupils only')
+
+def fee_payer(p):
+    """Who a fee item is for. Items saved before this choice existed are for all pupils."""
+    v = (p or {}).get('payer') or 'All pupils'
+    return v if v in FEE_PAYERS else 'All pupils'
+
+def academic_year_start(year):
+    """'2026/2027' -> 2026. None when the year has no four-digit start."""
+    m = re.match(r'\s*(\d{4})', year or '')
+    return int(m.group(1)) if m else None
+
+def is_new_admission(conn, student, year, term):
+    """A pupil pays new-admission fees once: on the first term they are billed, if they were admitted
+    for that academic year (on or after 1 May before it starts). Pupils already billed before pay continuing fees."""
+    if conn.execute("SELECT 1 FROM fee_invoices WHERE student_id=? AND description LIKE 'Term fees%' AND NOT (academic_year=? AND term=?)",
+                    (student['id'], year, term)).fetchone():
+        return False
+    start = academic_year_start(year)
+    if start is None: return True
+    return (student['admission_date'] or '') >= f'{start}-05-01'
+
+def fee_items_for(items, new):
+    want = ('All pupils', 'New admissions only') if new else ('All pupils', 'Continuing pupils only')
+    return [i for i in items if fee_payer(i['payload']) in want]
+
+def _class_fee_items(class_name, year, term):
+    return [r for r in _records('fee-structure') if r['payload'].get('class_name') == class_name and r['payload'].get('academic_year') == year and r['payload'].get('term') == term]
+
 @app.route('/fees/generate', methods=['GET', 'POST'])
 @roles_required('Administrator','Accountant')
 def fees_generate():
     conn = db(); classes = conn.execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall()
     result = None
+    one = None                       # billing a single pupil (from their profile, e.g. just after admission)
+    sid = request.values.get('student_id', type=int)
+    if sid:
+        one = conn.execute("SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?", (sid,)).fetchone()
+        if not one: abort(404)
     if request.method == 'POST':
-        class_name, year, term = request.form.get('class_name', ''), request.form.get('academic_year', '').strip(), request.form.get('term', '')
+        class_name = one['class_name'] if one else request.form.get('class_name', '')
+        year, term = request.form.get('academic_year', '').strip(), request.form.get('term', '')
         due = request.form.get('due_date', '').strip()
-        items = [r for r in _records('fee-structure') if r['payload'].get('class_name') == class_name and r['payload'].get('academic_year') == year and r['payload'].get('term') == term]
-        if not conn.execute('SELECT 1 FROM classes WHERE name=?', (class_name,)).fetchone() or not year or term not in ('Term 1', 'Term 2', 'Term 3'):
-            flash('Choose a class, academic year and term.', 'error')
+        items = _class_fee_items(class_name, year, term)
+        if not class_name or not conn.execute('SELECT 1 FROM classes WHERE name=?', (class_name,)).fetchone() or not year or term not in ('Term 1', 'Term 2', 'Term 3'):
+            flash('Choose a class, academic year and term.' if not one else 'This pupil needs a class, and choose the academic year and term.', 'error')
         elif not items:
-            flash('No fee items are set for that class, year and term. Add them under Fee Structures first.', 'error')
+            flash('No fee items are set for that class, year and term. Add them under Fee Structures or New admission fees first.', 'error')
         elif due and not _parse_date(due):
             flash('Enter a valid due date.', 'error')
         else:
-            total = round(sum(_num(i['payload'].get('amount_cedis')) for i in items), 2)
-            due_date = due or next((i['payload'].get('due_date') for i in items if i['payload'].get('due_date')), '') or date.today().isoformat()
-            desc = ('Term fees: ' + ', '.join(i['payload'].get('item_name', '') for i in items))[:200]
-            made = skipped = 0
-            for s in conn.execute("SELECT s.id FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND c.name=? ORDER BY s.id", (class_name,)).fetchall():
-                if conn.execute("SELECT 1 FROM fee_invoices WHERE student_id=? AND academic_year=? AND term=? AND description LIKE 'Term fees:%'", (s['id'], year, term)).fetchone():
+            if one:
+                pupils = [one] if one['status'] == 'Active' else []
+            else:
+                pupils = conn.execute("SELECT s.* FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND c.name=? ORDER BY s.id", (class_name,)).fetchall()
+            made = skipped = 0; new_names = []; totals = set(); nothing = 0
+            for s in pupils:
+                if conn.execute("SELECT 1 FROM fee_invoices WHERE student_id=? AND academic_year=? AND term=? AND description LIKE 'Term fees%'", (s['id'], year, term)).fetchone():
                     skipped += 1; continue
+                new = is_new_admission(conn, s, year, term)
+                mine = fee_items_for(items, new)
+                if not mine: nothing += 1; continue
+                total = round(sum(_num(i['payload'].get('amount_cedis')) for i in mine), 2)
+                due_date = due or next((i['payload'].get('due_date') for i in mine if i['payload'].get('due_date')), '') or date.today().isoformat()
+                desc = (('Term fees (new admission): ' if new else 'Term fees: ') + ', '.join(i['payload'].get('item_name', '') for i in mine))[:200]
                 discount = _scholarship_discount(s['id'], year, term, total)
                 inv = SCHOOL_CODE + '-INV-' + datetime.now().strftime('%Y%m%d') + '-' + secrets.token_hex(3).upper()
-                conn.execute('INSERT INTO fee_invoices(invoice_no,student_id,academic_year,term,description,amount,discount,due_date,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
-                             (inv, s['id'], year, term, desc, total, discount, due_date, current_user()['id']))
-                made += 1
-            conn.commit(); audit('generate', 'invoice', None, f'{class_name} {year} {term}: {made} created, {skipped} skipped')
-            result = {'made': made, 'skipped': skipped, 'total': total, 'class_name': class_name}
-            flash(f'{made} invoice(s) created for {class_name} ({total:.2f} each before discounts). {skipped} student(s) already had term fees and were skipped.', 'success')
-    return render_template('fees_generate.html', classes=classes, result=result, form=request.form)
+                conn.execute('INSERT INTO fee_invoices(invoice_no,student_id,academic_year,term,description,amount,discount,due_date,created_by,new_admission) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                             (inv, s['id'], year, term, desc, total, discount, due_date, current_user()['id'], 1 if new else 0))
+                made += 1; totals.add(total)
+                if new: new_names.append(f"{s['first_name']} {s['last_name']}")
+            conn.commit(); audit('generate', 'invoice', None, f'{class_name} {year} {term}: {made} created ({len(new_names)} new admissions), {skipped} skipped')
+            result = {'made': made, 'skipped': skipped, 'class_name': class_name, 'new_names': new_names, 'nothing': nothing}
+            if one and made:
+                flash(f"Invoice created for {one['first_name']} {one['last_name']} at {'new-admission' if new_names else 'continuing'} fees: GH₵{min(totals):,.2f} before discounts.", 'success')
+                return redirect(url_for('student_detail', student_id=one['id']))
+            if one and skipped:
+                flash(f"{one['first_name']} {one['last_name']} already has term fees for {year} {term}.", 'error')
+            elif one and not one['status'] == 'Active':
+                flash('Only active pupils are billed.', 'error')
+            elif one:
+                flash('None of the fee items for that class, year and term apply to this pupil.', 'error')
+            else:
+                each = (f"GH₵{min(totals):,.2f} each" if len(totals) == 1 else f"GH₵{min(totals):,.2f} to GH₵{max(totals):,.2f}") if totals else ''
+                flash(f"{made} invoice(s) created for {class_name}{' (' + each + ' before discounts)' if each else ''}, {len(new_names)} of them at new-admission fees. "
+                      f"{skipped} pupil(s) already had term fees and were skipped." + (f" {nothing} pupil(s) had no fee items that apply to them." if nothing else ''), 'success')
+    return render_template('fees_generate.html', classes=classes, result=result, form=request.values, one=one)
+
+@app.route('/fees/admission-fees', methods=['GET', 'POST'])
+@roles_required('Administrator','Accountant','Proprietor')
+def admission_fees():
+    """New admission fees for every class on one page: what a newly admitted pupil pays compared with a continuing pupil,
+    and a form to add a new-admission fee item to many classes at once."""
+    conn = db()
+    classes = conn.execute('SELECT id,name FROM classes WHERE active=1 ORDER BY id').fetchall()
+    year = (request.values.get('academic_year') or '').strip()
+    term = request.values.get('term') or 'Term 1'
+    if term not in ('Term 1', 'Term 2', 'Term 3'): term = 'Term 1'
+    if not year:
+        years = sorted({r['payload'].get('academic_year', '') for r in _records('fee-structure')} - {''})
+        today = date.today(); y0 = today.year if today.month >= 8 else today.year - 1
+        year = years[-1] if years else f'{y0}/{y0 + 1}'
+    if request.method == 'POST':
+        item = ' '.join(request.form.get('item_name', '').split())[:120]
+        payer = request.form.get('payer') if request.form.get('payer') in FEE_PAYERS else 'New admissions only'
+        due = request.form.get('due_date', '').strip()
+        same = request.form.get('amount_all', '').strip()
+        if not item: flash('Enter the name of the fee item, for example Admission fee or Uniform.', 'error')
+        elif due and not _parse_date(due): flash('Enter a valid due date.', 'error')
+        else:
+            added = []; replaced = []; bad = []
+            for c in classes:
+                raw = request.form.get(f'amount_{c["id"]}', '').strip() or same
+                if not raw: continue
+                try: amt = round(float(raw.replace(',', '')), 2)
+                except ValueError: bad.append(c['name']); continue
+                if amt <= 0: bad.append(c['name']); continue
+                payload = {'class_name': c['name'], 'academic_year': year, 'term': term, 'item_name': item, 'amount_cedis': amt, 'payer': payer}
+                if due: payload['due_date'] = payload['event_date'] = due
+                title = f"{item} · {c['name']} {term}" + ('' if payer == 'All pupils' else f' · {payer}')
+                existing = next((r for r in _class_fee_items(c['name'], year, term) if _same_name(r['payload'].get('item_name'), item) and fee_payer(r['payload']) == payer), None)
+                if existing:
+                    p = dict(existing['payload']); p.update({k: v for k, v in payload.items() if k != 'item_name'})   # keep the item's original spelling
+                    title = f"{p.get('item_name', item)} · {c['name']} {term}" + ('' if payer == 'All pupils' else f' · {payer}')
+                    conn.execute('UPDATE school_records SET payload_json=?,title=?,event_date=?,amount_cedis=?,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                                 (json.dumps(p, ensure_ascii=False), title, p.get('event_date') or None, amt, current_user()['id'], existing['id']))
+                    replaced.append(c['name'])
+                else:
+                    conn.execute("INSERT INTO school_records(module_key,title,payload_json,class_name,event_date,amount_cedis,created_by,updated_by) VALUES('fee-structure',?,?,?,?,?,?,?)",
+                                 (title, json.dumps(payload, ensure_ascii=False), c['name'], due or None, amt, current_user()['id'], current_user()['id']))
+                    added.append(c['name'])
+            conn.commit()
+            if added or replaced:
+                audit('create', 'fee-structure', None, f"{item} ({payer}) {year} {term}: added for {', '.join(added) or 'none'}; updated for {', '.join(replaced) or 'none'}")
+                flash(f"{item} saved for {len(added) + len(replaced)} class(es)" + (f" ({len(replaced)} updated)" if replaced else '') + '.', 'success')
+            elif not bad:
+                flash('Enter an amount for at least one class, or one amount for every class.', 'error')
+            if bad: flash('Not saved for ' + ', '.join(bad) + ': the amount must be a number greater than zero.', 'error')
+            return redirect(url_for('admission_fees', academic_year=year, term=term))
+    rows = []
+    for c in classes:
+        items = _class_fee_items(c['name'], year, term)
+        new_items = fee_items_for(items, True); old_items = fee_items_for(items, False)
+        rows.append({'id': c['id'], 'name': c['name'],
+                     'new_items': [i for i in items if fee_payer(i['payload']) == 'New admissions only'],
+                     'new_total': round(sum(_num(i['payload'].get('amount_cedis')) for i in new_items), 2),
+                     'old_total': round(sum(_num(i['payload'].get('amount_cedis')) for i in old_items), 2),
+                     'has_items': bool(items)})
+    return render_template('admission_fees.html', rows=rows, year=year, term=term, payers=FEE_PAYERS)
 
 def _arrears_data(class_name='', year='', term='', only_owing=True):
     conn = db(); today = date.today().isoformat()
