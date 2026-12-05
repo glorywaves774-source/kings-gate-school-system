@@ -1645,7 +1645,7 @@ def audit_page():
 # intentionally marked as configuration-dependent and are not simulated.
 MODULES = {
  'staff': {'label':'Staff & HR','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Staff profiles, employment, qualifications, responsibilities and leave records. Payroll calculations require a separately configured payroll policy.','fields':[
-  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('subjects_taught','Subjects and classes taught','textarea',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
+  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('ssnit_number','SSNIT number','text',False),('ghana_card','Ghana Card number (GHA-…)','text',False),('subjects_taught','Subjects and classes taught','textarea',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
  'subjects': {'label':'Subjects & Teaching','roles':{'Administrator','Headteacher'},'description':'Subject catalogue and class allocation records.','fields':[
   ('subject_name','Subject name','text',True),('subject_code','Subject code','text',False),('class_name','Class','class',True),('teacher_name','Assigned teacher','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
  'attendance': {'label':'Student Attendance','roles':{'Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher'},'description':'Record attendance by date and class. Staff assigned to a class are restricted to that class.','fields':[
@@ -2138,7 +2138,7 @@ def _v3_validate(key, payload, record_id):
         other = _num(payload.get('other_deductions'))
         if basic <= 0: raise ValueError('Basic salary must be greater than zero.')
         gross = basic + allowances
-        ssnit = round(basic * SSNIT_EMPLOYEE_RATE / 100, 2)
+        sf = ssnit_figures(basic, month); ssnit = sf['ssnit_employee']
         chargeable = round(gross - ssnit, 2)
         if str(payload.get('income_tax', '')).strip() == '':
             tax = paye_for(chargeable, month); payload.update(income_tax=tax, paye_auto=True, paye_bands=paye_band_label(month))
@@ -2147,7 +2147,8 @@ def _v3_validate(key, payload, record_id):
         payload['chargeable_income'] = chargeable
         deductions = round(ssnit + tax + other, 2)
         if deductions > gross: raise ValueError('Total deductions are more than gross pay.')
-        payload.update(gross_pay=round(gross, 2), ssnit_employee=ssnit, ssnit_employer=round(basic * SSNIT_EMPLOYER_RATE / 100, 2),
+        payload.update(sf)
+        payload.update(gross_pay=round(gross, 2), ssnit_employee=ssnit, ssnit_employer=sf['ssnit_employer'],
                        ssnit_rate=SSNIT_EMPLOYEE_RATE, total_deductions=deductions, net_pay=round(gross - deductions, 2),
                        amount_cedis=round(gross - deductions, 2), event_date=month + '-01')
     elif key == 'fee-structure':
@@ -2195,6 +2196,7 @@ def _v3_title(key, p):
             'conduct': lambda: f"{p.get('academic_year','')} · {p.get('term','')} · {p.get('conduct','')}",
             'leave': lambda: f"{p.get('staff_name','')} · {p.get('leave_type','')} leave",
             'payroll': lambda: f"{p.get('staff_name','')} · {p.get('pay_month','')}",
+            'ssnit-payments': lambda: f"{p.get('scheme','')} · {p.get('pay_month','')} · GHS {_num(p.get('amount_cedis')):,.2f}",
             'lesson-plans': lambda: f"{p.get('class_name','')} · {p.get('subject_name','')} · week ending {p.get('week_ending','')} · {p.get('plan_status','')}",
             'class-work': lambda: f"{p.get('work_type','')}: {p.get('title','')} · {p.get('class_name','')} {p.get('subject_name','')}",
             'fee-structure': lambda: f"{p.get('item_name','')} · {p.get('class_name','')} {p.get('term','')}",
@@ -2280,6 +2282,116 @@ def payroll_summary():
     keys = ('basic_salary', 'allowances', 'gross_pay', 'ssnit_employee', 'income_tax', 'other_deductions', 'net_pay', 'ssnit_employer')
     totals = {k: round(sum(_num(r['payload'].get(k)) for r in rows), 2) for k in keys}
     return render_template('payroll_summary.html', rows=rows, month=month, totals=totals)
+
+# -- SSNIT records ---------------------------------------------------------------------------------------------
+# Act 766: 5.5% from the worker + 13% from the employer = 18.5% of basic salary. Of that, 13.5% goes to SSNIT (Tier 1,
+# of which SSNIT passes 2.5% to the NHIA) and 5% to the Tier 2 occupational scheme (a licensed trustee). Both are due by
+# the 14th of the following month. Contributions are worked out on basic salary kept within SSNIT's monthly
+# minimum and maximum insurable earnings for the year.
+SSNIT_TIER1_RATE, SSNIT_TIER2_RATE = 13.5, 5.0
+SSNIT_INSURABLE = {2025: (539.19, 61000.00), 2026: (587.80, 69000.00)}     # monthly (minimum, maximum), from SSNIT's public notices
+
+def ssnit_insurable(basic, month):
+    """Basic salary as SSNIT counts it: raised to the minimum and capped at the maximum insurable earnings for the year."""
+    year = int((month or date.today().strftime('%Y'))[:4])
+    known = sorted(SSNIT_INSURABLE)
+    lo, hi = SSNIT_INSURABLE[max([k for k in known if k <= year], default=known[0])]   # a new year keeps the latest limits until updated here
+    return round(min(max(float(basic), lo), hi), 2)
+
+def ssnit_figures(basic, month):
+    insurable = ssnit_insurable(basic, month)
+    employee = round(insurable * SSNIT_EMPLOYEE_RATE / 100, 2); employer = round(insurable * SSNIT_EMPLOYER_RATE / 100, 2)
+    total = round(employee + employer, 2); tier1 = round(insurable * SSNIT_TIER1_RATE / 100, 2)
+    return {'ssnit_insurable': insurable, 'ssnit_employee': employee, 'ssnit_employer': employer, 'ssnit_total': total,
+            'ssnit_tier1': tier1, 'ssnit_tier2': round(total - tier1, 2)}
+
+MODULES['ssnit-payments'] = {'label': 'SSNIT payments', 'roles': {'Administrator', 'Proprietor', 'Accountant'},
+  'description': 'Each payment of staff pension contributions: Tier 1 (13.5%) to SSNIT and Tier 2 (5%) to the school\'s trustee, both due by the 14th of the following month. Keep the receipt or reference number.',
+  'fields': [('pay_month', 'Contribution month (YYYY-MM)', 'text', True), ('scheme', 'Paid to', 'select:Tier 1 – SSNIT|Tier 2 – trustee', True),
+             ('amount_cedis', 'Amount paid (GHS)', 'number', True), ('event_date', 'Date paid', 'date', True), ('payment_method', 'How it was paid', 'select:Bank|Mobile Money|Cheque|SSNIT portal|Other', False),
+             ('reference', 'Receipt or reference number', 'text', False), ('trustee_name', 'Trustee (Tier 2)', 'text', False), ('notes', 'Notes', 'textarea', False)]}
+
+def _ssnit_validate(key, payload):
+    if key == 'staff':
+        card = re.sub(r'\s+', '', payload.get('ghana_card', '')).upper()
+        if card and not re.fullmatch(r'GHA-\d{9}-\d', card): raise ValueError('Enter the Ghana Card number as GHA-123456789-0.')
+        payload['ghana_card'] = card
+        payload['ssnit_number'] = re.sub(r'\s+', '', payload.get('ssnit_number', '')).upper()
+        return
+    if key != 'ssnit-payments': return
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', payload.get('pay_month', '')): raise ValueError('Enter the contribution month as YYYY-MM, for example 2026-11.')
+    if _num(payload.get('amount_cedis')) <= 0: raise ValueError('The amount paid must be greater than zero.')
+
+def _staff_ssnit_details():
+    out = {}
+    for r in _records('staff'):
+        p = r['payload']; out[(p.get('full_name') or '').strip().casefold()] = p
+    return out
+
+@app.route('/payroll/ssnit')
+@roles_required('Administrator', 'Proprietor', 'Accountant')
+def ssnit_records():
+    """Monthly SSNIT contribution schedule (Tier 1 and Tier 2) from approved and paid payroll, with what has been paid."""
+    month = request.args.get('month', date.today().strftime('%Y-%m')).strip()
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month): abort(400)
+    staff = _staff_ssnit_details(); rows = []
+    for r in _records('payroll'):
+        p = r['payload']
+        if p.get('pay_month') != month or p.get('payroll_status') not in ('Approved', 'Paid'): continue
+        f = ssnit_figures(_num(p.get('basic_salary')), month)
+        sp = staff.get((p.get('staff_name') or '').strip().casefold(), {})
+        rows.append(dict(f, name=p.get('staff_name'), basic=_num(p.get('basic_salary')), ssnit_number=sp.get('ssnit_number', ''), ghana_card=sp.get('ghana_card', ''),
+                         record_id=r['id'], stored_employee=_num(p.get('ssnit_employee'))))
+    rows.sort(key=lambda x: (x['name'] or '').lower())
+    keys = ('basic', 'ssnit_insurable', 'ssnit_employee', 'ssnit_employer', 'ssnit_total', 'ssnit_tier1', 'ssnit_tier2')
+    totals = {k: round(sum(x[k] for x in rows), 2) for k in keys}
+    paid = {'Tier 1 – SSNIT': 0.0, 'Tier 2 – trustee': 0.0}; payments = []
+    for r in _records('ssnit-payments'):
+        p = r['payload']
+        if p.get('pay_month') == month:
+            paid[p.get('scheme')] = paid.get(p.get('scheme'), 0) + _num(p.get('amount_cedis')); payments.append(r)
+    y, m = int(month[:4]), int(month[5:])
+    due = date(y + (m == 12), 1 if m == 12 else m + 1, 14)
+    status = {}
+    for scheme, owed in (('Tier 1 – SSNIT', totals['ssnit_tier1']), ('Tier 2 – trustee', totals['ssnit_tier2'])):
+        got = round(paid.get(scheme, 0), 2)
+        status[scheme] = {'owed': owed, 'paid': got, 'left': round(max(owed - got, 0), 2),
+                          'state': 'Nothing due' if owed == 0 else ('Paid' if got >= owed - 0.01 else ('Overdue' if date.today() > due else 'Due'))}
+    missing = [x['name'] for x in rows if not x['ssnit_number']]
+    label = datetime.strptime(month + '-01', '%Y-%m-%d').strftime('%B %Y')
+    if request.args.get('format') == 'xlsx':
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook(); ws = wb.active; ws.title = 'SSNIT ' + month
+        ws.append(['KINGS GATE INTERNATIONAL SCHOOL · SSNIT contribution schedule', '', '', label]); ws.append([])
+        head = ['#', 'Staff member', 'SSNIT number', 'Ghana Card', 'Basic salary', 'Insurable earnings', 'Worker 5.5%', 'Employer 13%', 'Total 18.5%', 'Tier 1 to SSNIT 13.5%', 'Tier 2 to trustee 5%']
+        ws.append(head); [setattr(c, 'font', Font(bold=True)) for c in ws[3]]
+        for i, x in enumerate(rows, 1):
+            ws.append([i, x['name'], x['ssnit_number'], x['ghana_card'], x['basic'], x['ssnit_insurable'], x['ssnit_employee'], x['ssnit_employer'], x['ssnit_total'], x['ssnit_tier1'], x['ssnit_tier2']])
+        ws.append(['', 'Total', '', '', totals['basic'], totals['ssnit_insurable'], totals['ssnit_employee'], totals['ssnit_employer'], totals['ssnit_total'], totals['ssnit_tier1'], totals['ssnit_tier2']])
+        [setattr(c, 'font', Font(bold=True)) for c in ws[ws.max_row]]
+        ws.append([]); ws.append(['Due by', due.strftime('%d %B %Y')])
+        ws.column_dimensions['B'].width = 28; ws.column_dimensions['C'].width = 16; ws.column_dimensions['D'].width = 18
+        out = io.BytesIO(); wb.save(out); out.seek(0)
+        audit('export', 'ssnit', None, f'SSNIT schedule {month}')
+        return send_file(out, as_attachment=True, download_name=f'ssnit-schedule-{month}.xlsx', mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return render_template('ssnit_records.html', month=month, label=label, rows=rows, totals=totals, status=status, payments=payments, due=due.strftime('%d %B %Y'),
+                           missing=missing, today=date.today().strftime('%d %B %Y'), limits=SSNIT_INSURABLE.get(y))
+
+@app.route('/staff/ssnit/<path:name>')
+@roles_required('Administrator', 'Proprietor', 'Accountant')
+def staff_ssnit_history(name):
+    """One staff member's SSNIT contributions month by month, from payroll."""
+    rows = []
+    for r in _records('payroll'):
+        p = r['payload']
+        if (p.get('staff_name') or '').strip().casefold() != name.strip().casefold() or p.get('payroll_status') not in ('Approved', 'Paid'): continue
+        rows.append(dict(ssnit_figures(_num(p.get('basic_salary')), p.get('pay_month')), month=p.get('pay_month'), basic=_num(p.get('basic_salary'))))
+    if not rows and name.strip().casefold() not in _staff_ssnit_details(): abort(404)
+    rows.sort(key=lambda x: x['month'], reverse=True)
+    sp = _staff_ssnit_details().get(name.strip().casefold(), {})
+    totals = {k: round(sum(x[k] for x in rows), 2) for k in ('ssnit_employee', 'ssnit_employer', 'ssnit_total', 'ssnit_tier1', 'ssnit_tier2')}
+    return render_template('ssnit_history.html', name=sp.get('full_name') or name, sp=sp, rows=rows, totals=totals)
 
 @app.route('/payroll/<int:record_id>/payslip')
 @roles_required(*FINANCE_VIEW_ROLES)
@@ -4106,6 +4218,7 @@ def _prior_payload(record_id):
 
 def _gap_validate(key, payload, record_id):
     user = current_user()
+    _ssnit_validate(key, payload)
     if key == 'lesson-plans':
         prior = _prior_payload(record_id)
         status, before = payload.get('plan_status'), prior.get('plan_status')
