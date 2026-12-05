@@ -1,3 +1,7 @@
+# Accountant can register new pupils
+
+- The **Accountant** can now register pupils who come for admission (**＋ Register student** on the dashboard and Students page), correct their records with **Edit profile**, and use **Admissions** (applications, enrolling an applicant and admission letters). Bulk import and BECE index numbers stay with the Administrator, Headteacher and Admissions Officer.
+
 # New admission fees
 
 - **Fees → New admission fees** (Administrator, Accountant, Proprietor): set the fees newly admitted pupils pay (admission fee, forms, uniform, books…) for every class on one page, with one amount for all classes or a different amount per class. A table shows, class by class, what a new pupil and a continuing pupil pay for the term and the difference.
