@@ -143,7 +143,7 @@ def test_04_payroll_calculation_payslip_and_access():
     assert 'Ms Pay Test' in a.get(f'/payroll/summary?month={month}').data.decode()
     add_user('v3_acct', 'Accountant'); add_user('v3_head', 'Headteacher')
     assert Agent('v3_acct').get(f"/payroll/{row['id']}/payslip").status_code == 200
-    assert Agent('v3_head').get(f"/payroll/{row['id']}/payslip").status_code == 403
+    assert Agent('v3_head').get(f"/payroll/{row['id']}/payslip").status_code == 404   # not their own payslip: not shown
     assert Agent('v3_head').get('/modules/payroll').status_code == 403
 
 

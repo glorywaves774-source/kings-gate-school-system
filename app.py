@@ -1774,7 +1774,7 @@ def audit_page():
 # intentionally marked as configuration-dependent and are not simulated.
 MODULES = {
  'staff': {'label':'Staff & HR','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Staff profiles, employment, qualifications, responsibilities and leave records. Payroll calculations require a separately configured payroll policy.','fields':[
-  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('ssnit_number','SSNIT number','text',False),('tin','TIN (if different from the Ghana Card)','text',False),('ghana_card','Ghana Card number (GHA-…)','text',False),('subjects_taught','Subjects and classes taught','textarea',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
+  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('username','Sign-in username (links My payslips to this record)','text',False),('ssnit_number','SSNIT number','text',False),('tin','TIN (if different from the Ghana Card)','text',False),('ghana_card','Ghana Card number (GHA-…)','text',False),('subjects_taught','Subjects and classes taught','textarea',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
  'subjects': {'label':'Subjects & Teaching','roles':{'Administrator','Headteacher'},'description':'Subject catalogue and class allocation records.','fields':[
   ('subject_name','Subject name','text',True),('subject_code','Subject code','text',False),('class_name','Class','class',True),('teacher_name','Assigned teacher','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
  'attendance': {'label':'Student Attendance','roles':{'Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher'},'description':'Record attendance by date and class. Staff assigned to a class are restricted to that class.','fields':[
@@ -2644,11 +2644,56 @@ def staff_tax_history(name):
     totals = {k: round(sum(x[k] for x in rows), 2) for k in PAYE_KEYS}
     return render_template('staff_tax_history.html', name=sp.get('full_name') or name, sp=sp, rows=rows, totals=totals)
 
+# -- My payslips: each staff member sees only their own ------------------------------------------------------
+
+
+def staff_record_for(user):
+    """The Staff & HR record that belongs to this sign-in: the one naming their username, otherwise the one with their full name."""
+    if not user or user['role'] in ('Parent/Guardian', 'Student'): return None
+    by_name = None
+    for r in _records('staff'):
+        p = r['payload']
+        if (p.get('username') or '').strip().casefold() == user['username'].casefold(): return r
+        if by_name is None and not p.get('username') and _same_name(p.get('full_name'), user['full_name']): by_name = r
+    return by_name
+
+def _own_payroll(user):
+    rec = staff_record_for(user)
+    if not rec: return None, []
+    name = rec['payload'].get('full_name')
+    rows = [r for r in _records('payroll') if _same_name(r['payload'].get('staff_name'), name) and r['payload'].get('payroll_status') in ('Approved', 'Paid')]
+    rows.sort(key=lambda r: r['payload'].get('pay_month', ''), reverse=True)
+    return rec, rows
+
+def has_own_payslips():
+    u = current_user()
+    try: return bool(u and u['role'] not in ('Parent/Guardian', 'Student') and staff_record_for(u))
+    except Exception: return False
+app.jinja_env.globals['has_own_payslips'] = has_own_payslips
+
+@app.route('/my/payslips')
+@login_required
+def my_payslips():
+    user = current_user()
+    if user['role'] in ('Parent/Guardian', 'Student'): abort(403)
+    rec, rows = _own_payroll(user)
+    years = sorted({r['payload'].get('pay_month', '')[:4] for r in rows if r['payload'].get('pay_month')}, reverse=True)
+    year = request.args.get('year', years[0] if years else str(date.today().year))
+    shown = [r for r in rows if (r['payload'].get('pay_month') or '').startswith(year)]
+    keys = ('gross_pay', 'ssnit_employee', 'income_tax', 'other_deductions', 'net_pay', 'ssnit_employer')
+    totals = {k: round(sum(_num(r['payload'].get(k)) for r in shown), 2) for k in keys}
+    audit('view', 'payroll', None, 'Opened My payslips')
+    return render_template('my_payslips.html', rec=rec, rows=shown, years=years, year=year, totals=totals)
+
 @app.route('/payroll/<int:record_id>/payslip')
-@roles_required(*FINANCE_VIEW_ROLES)
+@login_required
 def payslip(record_id):
     row = db().execute("SELECT * FROM school_records WHERE id=? AND module_key='payroll'", (record_id,)).fetchone()
     if not row: abort(404)
+    user = current_user()
+    if user['role'] not in FINANCE_VIEW_ROLES:      # staff may open only their own approved or paid payslips
+        _, own = _own_payroll(user)
+        if record_id not in {r['id'] for r in own}: abort(404)
     audit('view', 'payroll', record_id, 'Opened payslip')
     return render_template('payslip.html', p=_payload_of(row), record=row)
 
