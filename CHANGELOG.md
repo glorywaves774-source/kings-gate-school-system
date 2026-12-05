@@ -1,3 +1,8 @@
+# Give access to staff without an account
+
+- **User access** now lists **Staff without sign-in access**: Staff & HR records with no account. **Give access** creates the account in one click, with the role and class read from the position (for example "Class Teacher: Nursery"), a username from the name (e.g. obore.comfort) and the phone from the staff record, and links the staff record to it (for My payslips). The system makes the password; nobody types it.
+- **Send install link** can now set a new temporary password without sending anything: the message with the password is shown once, to copy or open in WhatsApp.
+
 # Accountant can register new pupils
 
 - The **Accountant** can now register pupils who come for admission (**＋ Register student** on the dashboard and Students page), correct their records with **Edit profile**, and use **Admissions** (applications, enrolling an applicant and admission letters). Bulk import and BECE index numbers stay with the Administrator, Headteacher and Admissions Officer.

@@ -444,3 +444,4 @@ tr.del-pending td{background:#fff4e5}.status-pill.bad{background:#fde8e8;color:#
 /* New admission fees */
 .af-form{padding:18px 22px}.af-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin:8px 0 14px}
 .af-classes{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 14px}.af-top label,.af-classes label{display:flex;flex-direction:column;gap:4px;font-weight:600}
+.no-access .inline-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.no-access select{min-width:160px}

@@ -1,6 +1,6 @@
 {% extends 'base.html' %}{% block title %}Install link · {{ u.full_name }} · Kings Gate International School{% endblock %}{% block page_heading %}Send the install link{% endblock %}{% block content %}
 <div class="receipt-actions"><a class="btn ghost" href="{{ url_for('users') }}">← User access</a></div>
-{% if pw_changed %}<div class="panel warn-panel"><p>A new temporary password was set for {{ u.full_name }} and sent in the message. Their old password no longer works, and they will choose their own when they sign in.</p></div>{% endif %}
+{% if shown_once %}<div class="panel warn-panel"><p><b>Shown once:</b> the message below holds {{ u.full_name }}'s new temporary password. Copy it or open it in WhatsApp now; after you leave this page it cannot be shown again (set a new one if needed).</p></div>{% elif pw_changed %}<div class="panel warn-panel"><p>A new temporary password was set for {{ u.full_name }} and sent in the message. Their old password no longer works, and they will choose their own when they sign in.</p></div>{% endif %}
 <section class="panel install-link-panel"><div class="il-grid"><div>
 <h3>{{ u.full_name }} <span class="muted">· {{ u.username }} · {{ u.role }}</span></h3>
 <p class="muted">This link opens a page that shows how to install the school system as an app, then the sign-in page with the username filled in. It contains no password.</p>
@@ -15,5 +15,5 @@
 <div class="il-channels"><label class="check"><input type="checkbox" name="by_whatsapp" value="1"> WhatsApp{% if not wa_ready %} <small class="muted">(not set up: goes by SMS)</small>{% endif %}</label>
 <label class="check"><input type="checkbox" name="by_sms" value="1" {{ 'checked' if u.phone }}> SMS{% if not sms_ready %} <small class="muted">(not set up yet)</small>{% endif %}</label>
 <label class="check"><input type="checkbox" name="by_email" value="1" {{ 'checked' if u.email }}> Email{% if not email_ready %} <small class="muted">(not set up yet)</small>{% endif %}</label></div>
-<label class="check"><input type="checkbox" name="new_password" value="1"> Set a new temporary password and include it in the message <small class="muted">(their current password stops working)</small></label>
+<label class="check"><input type="checkbox" name="new_password" value="1"> Set a new temporary password and include it in the message <small class="muted">(their current password stops working; with nothing ticked above, the message with the password is shown here once to copy or open in WhatsApp)</small></label>
 <button class="btn primary">Send the install link</button></form></section>{% endblock %}

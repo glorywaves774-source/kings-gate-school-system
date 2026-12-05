@@ -1,4 +1,4 @@
-import os, io, csv, sqlite3, secrets, time, re, math, json, mimetypes, uuid
+import os, io, csv, sqlite3, secrets, time, re, math, json, mimetypes, uuid, unicodedata
 from datetime import date, datetime, timedelta
 from functools import wraps
 from urllib.parse import quote
@@ -1499,7 +1499,7 @@ def users():
     all_students=conn.execute('SELECT id,admission_no,first_name,last_name FROM students ORDER BY last_name,first_name').fetchall()
     user_rows=conn.execute('SELECT u.*,s.admission_no linked_admission_no,s.first_name linked_first_name,s.last_name linked_last_name FROM users u LEFT JOIN students s ON s.id=u.student_id '+('' if viewer_is_super() else 'WHERE NOT (u.role=\'Administrator\' AND u.super_admin=1) ')+'ORDER BY u.id DESC').fetchall()
     parent_child_map={row['id']:[x['student_id'] for x in conn.execute('SELECT student_id FROM parent_children WHERE user_id=?',(row['id'],)).fetchall()] for row in user_rows if row['role']=='Parent/Guardian'}
-    return render_template('users.html', users=user_rows, roles=_roles_for(current_user()), classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), students=all_students,parent_child_map=parent_child_map,st_choices=[(st_value(c),st_label(list(c))) for c in SUBJECT_TEACHER_CHOICES])
+    return render_template('users.html', no_access=staff_without_access(), users=user_rows, roles=_roles_for(current_user()), classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), students=all_students,parent_child_map=parent_child_map,st_choices=[(st_value(c),st_label(list(c))) for c in SUBJECT_TEACHER_CHOICES])
 
 @app.route('/users/<int:user_id>/children',methods=['POST'])
 @roles_required('Administrator')
@@ -5090,7 +5090,7 @@ def user_install_link(user_id):
         if phone != (u['phone'] or '') or email != (u['email'] or ''):
             if email and not INT.valid_email(email): flash('That email address is not valid.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
             conn.execute('UPDATE users SET phone=?,email=? WHERE id=?', (phone or None, email or None, user_id)); conn.commit()
-        if not want: flash('Tick WhatsApp, SMS or email to send the link.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
+        if not want and request.form.get('new_password') != '1': flash('Tick WhatsApp, SMS or email to send the link.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
         if ('whatsapp' in want or 'sms' in want) and not phone: flash('Enter a phone number for WhatsApp or SMS.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
         if 'email' in want and not email: flash('Enter an email address to send by email.', 'error'); return redirect(url_for('user_install_link', user_id=user_id))
         password = None
@@ -5121,6 +5121,13 @@ def user_install_link(user_id):
         if ok: flash(f"Install link sent by {', '.join(ok)}.", 'success')
         if bad: flash('Not sent — ' + '; '.join(bad) + '. You can use the WhatsApp button or copy the message instead.', 'error')
         if password: session['install_pw_note'] = user_id      # one-time note that the password changed (the password itself is not kept)
+        if password and not want:      # nothing sent: show the message with the password once, to copy or share by WhatsApp
+            flash('New temporary password set. Copy the message below or open it in WhatsApp now: the password is shown only this once.', 'success')
+            u = conn.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone(); st = INT.status()
+            return render_template('user_install_link.html', u=u, link=link, text=text, qr=qr_svg(link, 180), pw_changed=True, shown_once=True,
+                                   wa_url=INT.whatsapp_link(INT.normalize_phone(u['phone'] or ''), text) if INT.normalize_phone(u['phone'] or '') else f"https://wa.me/?text={quote(text)}",
+                                   mail_url=f"mailto:{quote(u['email'] or '')}?subject={quote('Your access to the Kings Gate International School system')}&body={quote(text)}",
+                                   sms_ready=st['sms']['ready'], email_ready=st['email']['ready'], wa_ready=whatsapp_ready())
         return redirect(url_for('user_install_link', user_id=user_id))
     u = conn.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone()
     text = install_message(u, link)
@@ -5130,6 +5137,74 @@ def user_install_link(user_id):
                            wa_url=INT.whatsapp_link(u['phone'], text) if u['phone'] else f"https://wa.me/?text={quote(text)}",
                            mail_url=f"mailto:{quote(u['email'] or '')}?subject={quote('Your access to the Kings Gate International School system')}&body={quote(text)}",
                            sms_ready=st['sms']['ready'], email_ready=st['email']['ready'], wa_ready=whatsapp_ready())
+
+
+# -- give sign-in access to staff who do not have it yet ------------------------------------------------
+STAFF_ROLE_WORDS = (('headteacher', 'Headteacher'), ('head teacher', 'Headteacher'), ('accountant', 'Accountant'), ('bursar', 'Accountant'),
+                    ('librarian', 'Librarian'), ('storekeeper', 'Storekeeper'), ('store keeper', 'Storekeeper'), ('admission', 'Admissions Officer'),
+                    ('subject teacher', 'Subject Teacher'), ('subjectteacher', 'Subject Teacher'), ('class teacher', 'Class Teacher'), ('teacher', 'Teacher'))
+
+def staff_access_suggestion(p, class_names):
+    """Role and class to give a staff member, read from their position, e.g. 'Class Teacher: Kindergarten 1'."""
+    pos = ' '.join(str(p.get('position') or '').split())
+    low = pos.casefold()
+    role = next((r for w, r in STAFF_ROLE_WORDS if w in low), None)
+    assigned = None
+    if role == 'Class Teacher':
+        after = pos.split(':', 1)[1].strip() if ':' in pos else ''
+        assigned = next((c for c in class_names if c.casefold() == after.casefold()), None)
+        if not assigned: role = 'Teacher'
+    elif role == 'Subject Teacher':
+        assigned = st_value(list(SUBJECT_TEACHER_CLASSES))
+    return role, assigned
+
+def _username_from(name, conn):
+    base = '.'.join(w for w in re.sub(r'[^a-z ]', '', unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode().lower()).split()[:2]) or 'staff'
+    cand, n = base, 2
+    while conn.execute('SELECT 1 FROM users WHERE lower(username)=?', (cand,)).fetchone():
+        cand = f'{base}{n}'; n += 1
+    return cand
+
+def staff_without_access():
+    """Active Staff & HR records with no sign-in account (matched by the record's username, or the same full name)."""
+    conn = db()
+    users = conn.execute('SELECT username, full_name FROM users').fetchall()
+    names = {u['username'].casefold() for u in users}
+    classes = [r['name'] for r in conn.execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall()]
+    out = []
+    for r in _records('staff'):
+        p = r['payload']
+        if (p.get('employment_status') or 'Active') == 'Separated': continue
+        if (p.get('username') or '').strip().casefold() in names: continue
+        if any(_same_name(u['full_name'], p.get('full_name')) for u in users): continue
+        role, assigned = staff_access_suggestion(p, classes)
+        out.append({'id': r['id'], 'name': p.get('full_name', ''), 'position': p.get('position', ''), 'phone': p.get('phone', ''),
+                    'role': role, 'assigned': assigned, 'assigned_label': assigned_label(assigned) if assigned else ''})
+    return out
+
+@app.route('/users/from-staff/<int:record_id>', methods=['POST'])
+@roles_required('Administrator')
+def user_from_staff(record_id):
+    """Create a sign-in account for a staff member from their Staff & HR record. The system makes the temporary password;
+    the Administrator then sends it with the install link (nobody types or sees a password here)."""
+    item = next((s for s in staff_without_access() if s['id'] == record_id), None)
+    if not item: flash('That staff member already has access, or the record was not found.', 'error'); return redirect(url_for('users'))
+    role = request.form.get('role') or item['role']
+    if role not in _roles_for(current_user()) or role in ('Administrator', 'Super Admin', 'Parent/Guardian', 'Student'):
+        flash(f"Choose a role for {item['name']}: their position (\"{item['position'] or 'not set'}\") does not say which.", 'error'); return redirect(url_for('users'))
+    conn = db()
+    username = _username_from(item['name'], conn)
+    password = secrets.token_urlsafe(18)          # never shown: a new one is set when the install link is sent
+    assigned = item['assigned'] if role == item['role'] else None
+    cur = conn.execute('INSERT INTO users(username,password_hash,full_name,role,assigned_class,must_change_password,phone) VALUES(?,?,?,?,?,1,?)',
+                       (username, generate_password_hash(password), ' '.join(item['name'].split()), role, assigned, INT.normalize_phone(item['phone']) if item['phone'] else None))
+    row = conn.execute('SELECT payload_json FROM school_records WHERE id=?', (record_id,)).fetchone()
+    p = json.loads(row['payload_json']); p['username'] = username
+    conn.execute('UPDATE school_records SET payload_json=? WHERE id=?', (json.dumps(p, ensure_ascii=False), record_id))
+    conn.commit(); audit('create', 'user', cur.lastrowid, f"{username} ({role}) from Staff & HR record {record_id}")
+    flash(f"Account created for {item['name']}: username {username}, {role}{' · ' + assigned_label(assigned) if assigned else ''}. "
+          'Now tick "Set a new temporary password" and send the install link, or copy the message.', 'success')
+    return redirect(url_for('user_install_link', user_id=cur.lastrowid))
 
 
 @app.errorhandler(404)
