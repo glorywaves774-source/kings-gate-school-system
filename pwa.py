@@ -113,15 +113,21 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
 
   if (request.mode === 'navigate') {
+    lastNav = Date.now();                                   // the person is moving around: background downloads wait
     event.respondWith((async () => {
       try {
         const response = await fetch(request);
+        lastNav = Date.now();
         const user = response.headers.get('X-KG-User');
         if (user) {
-          await put('meta', Number(user), 'user');
-          if (response.ok && response.headers.get('X-KG-Offline') === 'keep') await keepPage(user, request.url, response);
-          const w = await getMeta('warmed');
-          if (!w || w.user !== Number(user) || Date.now() - w.at > FRESH) warm(['/'], Number(user));   // no page script needed
+          // Show the page straight away; keeping the offline copy happens afterwards, in the background.
+          const copy = response.ok && response.headers.get('X-KG-Offline') === 'keep' ? response.clone() : null;
+          event.waitUntil((async () => {
+            await put('meta', Number(user), 'user');
+            if (copy) await keepPage(user, request.url, copy);
+            const w = await getMeta('warmed');
+            if (!w || w.user !== Number(user) || Date.now() - w.at > FRESH) warm(['/'], Number(user));   // no page script needed
+          })().catch(() => {}));
         }
         if (url.pathname === '/login') flush();
         return response;
@@ -138,6 +144,15 @@ self.addEventListener('fetch', event => {
   }
   if (url.pathname.startsWith('/static/')) {
     const code = /\.(js|css)$/.test(url.pathname);
+    if (url.searchParams.has('v')) {                         // e.g. /static/app.js?v=1a2b3c: the file for this exact release
+      event.respondWith(caches.open(STATIC).then(async cache => {
+        const hit = await cache.match(request);
+        if (hit) return hit;
+        try { const r = await fetch(request); if (r.ok && r.type === 'basic') cache.put(request, r.clone()); return r; }
+        catch (e) { return (await cache.match(request, { ignoreSearch: true })) || Response.error(); }
+      }));
+      return;
+    }
     event.respondWith(caches.open(STATIC).then(async cache => {
       const cached = await cache.match(request, { ignoreSearch: code });
       const network = fetch(request).then(response => { if (response.ok && response.type === 'basic') cache.put(request, response.clone()); return response; });
@@ -161,8 +176,11 @@ async function keepPage(user, askedUrl, response) {
 // Download the person's pages in the background, so the whole menu works offline without visiting each page first.
 // Resumable: a page saved in the last 20 minutes is skipped, so an interrupted download (phone locked, slow network)
 // carries on where it stopped the next time a page opens. Progress is reported to open pages.
-const FRESH = 20 * 60 * 1000;
-let warming = null;
+const FRESH = 3 * 60 * 60 * 1000;    // a page opened by the person is refreshed on every visit anyway
+let warming = null, lastNav = 0;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Background downloads must never slow down what the person is doing: wait until they have not opened a page for a few seconds.
+async function idle() { while (Date.now() - lastNav < 4000) await sleep(1000); }
 async function warm(urls, user) {
   if (warming) return warming;
   warming = (async () => {
@@ -175,13 +193,15 @@ async function warm(urls, user) {
     let done = 0, saved = 0, stopped = false;
     const report = finished => notify({ kg: 'warm', done, total: seen.size, saved, finished });
     while (queue.length && done < 900 && !stopped) {
-      const batch = queue.splice(0, 4);
+      let fetched = false;
+      const batch = queue.splice(0, 1);                    // one page at a time, so the school's server stays free for people
       await Promise.all(batch.map(async url => {
         try {
           const old = await cache.match(url, { ignoreVary: true });
           const path = new URL(url).pathname, follow = path === '/students' || path === '/fees/new';
           if (old && !old.redirected && Date.now() - Number(old.headers.get('X-KG-Saved') || 0) < FRESH && !follow && path !== '/') { done++; return; }
-          const r = await fetch(url, { credentials: 'same-origin', headers: { 'X-KG-Prefetch': '1' }, redirect: 'follow' });
+          await idle(); fetched = true;
+          const r = await fetch(url, { credentials: 'same-origin', headers: { 'X-KG-Prefetch': '1' }, redirect: 'follow', priority: 'low' });
           if (r.headers.get('X-KG-User') !== String(user)) { stopped = true; return; }   // signed out meanwhile
           if (r.ok && r.headers.get('X-KG-Offline') === 'keep') {
             await keepPage(user, url, r); saved++;
@@ -201,7 +221,8 @@ async function warm(urls, user) {
         } catch (e) { stopped = !navigator.onLine; }
         done++;
       }));
-      if (done % 12 < 4) report(false);
+      if (done % 12 === 0) report(false);
+      if (fetched) await sleep(300);
     }
     if (!stopped) await put('meta', { user, at: Date.now(), pages: seen.size }, 'warmed');
     report(!stopped);
@@ -290,8 +311,16 @@ def register_pwa(app, *, name, short_name, theme, background, description):
         ],
     }
     code_files = [f for f in ('style.css', 'app.js', 'phone-nav.css', 'phone-nav.js', 'phone.css') if (static_dir / f).exists()]
-    precache = ['/offline'] + ['/static/' + f for f in code_files] + [i['src'] for i in manifest['icons']]
-    worker = SERVICE_WORKER.replace('__VERSION__', _asset_version(static_dir)).replace('__PRECACHE__', json.dumps(precache))
+    version = _asset_version(static_dir)
+    precache = ['/offline'] + ['/static/' + f for f in code_files] + [f'/static/{f}?v={version}' for f in code_files] + [i['src'] for i in manifest['icons']]
+
+    @app.url_defaults
+    def _static_version(endpoint, values):
+        # /static/app.js?v=<release>: a new address for each release, so phones can keep these files and still never run old code.
+        if endpoint == 'static' and 'v' not in values and str(values.get('filename', '')).endswith(('.js', '.css')):
+            values['v'] = version
+
+    worker = SERVICE_WORKER.replace('__VERSION__', version).replace('__PRECACHE__', json.dumps(precache))
     manifest_json = json.dumps(manifest, indent=2)
 
     @app.route('/manifest.webmanifest', endpoint='pwa_manifest')

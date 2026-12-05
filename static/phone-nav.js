@@ -101,6 +101,10 @@
   drawer.addEventListener("submit", function () { setOpenState(false); });
 
   if (phone.addEventListener) phone.addEventListener("change", function () { if (!phone.matches) shut(); });
+  // A page brought back with the Back button (from the browser's memory) must never come back with the menu stuck open
+  // over it or the page locked.
+  window.addEventListener("pageshow", function (e) { if (e.persisted) { pushed = false; setOpenState(false); } });
+  window.addEventListener("pagehide", function () { if (html.classList.contains("pn-open")) setOpenState(false); });
   setOpenState(false);
   if (!phone.matches) drawer.removeAttribute("aria-hidden");
   if (phone.addEventListener) phone.addEventListener("change", function () { if (!phone.matches) drawer.removeAttribute("aria-hidden"); else if (!html.classList.contains("pn-open")) drawer.setAttribute("aria-hidden", "true"); });
