@@ -285,3 +285,14 @@ document.addEventListener('change', function (e) {
   setInterval(function () { if (document.visibilityState === 'visible') warm(); }, 10 * 60 * 1000);
   if (document.readyState === 'complete') setTimeout(warm, 800); else window.addEventListener('load', function () { setTimeout(warm, 800); });
 })();
+
+/* "Check on WAEC" links: copy the pupil's index number so it can be pasted on the WAEC portal, which opens in a new tab. */
+(function () {
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('[data-copy]'); if (!a) return;
+    var text = a.getAttribute('data-copy');
+    function note(msg) { var t = document.createElement('div'); t.className = 'kg-ready ok'; t.setAttribute('role', 'status'); t.textContent = msg; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 4000); }
+    try { navigator.clipboard.writeText(text).then(function () { note('Index number ' + text + ' copied — paste it on the WAEC page.'); }, function () { note('Index number: ' + text); }); }
+    catch (x) { note('Index number: ' + text); }
+  });
+})();
