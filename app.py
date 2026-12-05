@@ -238,6 +238,8 @@ def init_db():
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS id_card_issues (kind TEXT NOT NULL, ref_id INTEGER NOT NULL, issued TEXT NOT NULL, expires TEXT NOT NULL, stage TEXT,
+      PRIMARY KEY (kind, ref_id));
     CREATE TABLE IF NOT EXISTS report_delete_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, record_id INTEGER NOT NULL, student_id INTEGER NOT NULL, requested_by INTEGER,
       reason TEXT NOT NULL, snapshot_json TEXT, status TEXT NOT NULL DEFAULT 'Pending', decided_by INTEGER, decided_at TEXT, decision_note TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -592,7 +594,8 @@ def dashboard():
     fees_month, arrears = _fee_tile_figures() if show_fees else (None, None)
     recent = conn.execute('SELECT s.*, c.name class_name ' + base + ' ORDER BY s.created_at DESC, s.id DESC LIMIT 8', scope_args).fetchall()
     staff_counts = staff_summary() if user['role'] in MODULES['staff']['roles'] else None
-    return render_template('dashboard.html', staff_counts=staff_counts, total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
+    cards_due_now = cards_due() if user['role'] in ('Administrator','Proprietor','Accountant','Headteacher') else None
+    return render_template('dashboard.html', cards_due=cards_due_now, staff_counts=staff_counts, total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
                            genders=genders, residence=residence, res_split=res_split, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
                            class_count=len([r for r in class_rows if r['id']]), unassigned=unassigned,
                            attendance_today=attendance_today, present_today=present_today, fees_month=fees_month, show_fees=show_fees, arrears=arrears)
@@ -3566,6 +3569,66 @@ def _card_validity(today=None):
     end=date(today.year+1 if today.month>=8 else today.year,7,31)
     return today.strftime('%d %b %Y'), end.strftime('%d %b %Y')
 
+STAFF_CARD_YEARS = 3
+# Pupils' cards last until they finish their current stage; a new card (with a new photograph) is printed as they move up.
+CARD_STAGES = (('Nursery', 'Kindergarten 1', 'Kindergarten 2'),
+               ('Basic 1', 'Basic 2', 'Basic 3', 'Basic 4', 'Basic 5', 'Basic 6'),
+               ('Basic 7', 'Basic 8', 'Basic 9'))
+
+def _staff_card_validity(today=None):
+    """Staff cards: three years from the day they are printed."""
+    today=today or date.today()
+    try: end=today.replace(year=today.year+STAFF_CARD_YEARS)
+    except ValueError: end=today.replace(year=today.year+STAFF_CARD_YEARS, day=28)   # 29 February
+    return today.strftime('%d %b %Y'), (end-timedelta(days=1)).strftime('%d %b %Y')
+
+def _student_card_validity(class_name, today=None):
+    """Pupils' cards: until 31 July of the year they finish their stage (KG2, Basic 6 or Basic 9). Unknown class: this school year."""
+    today=today or date.today()
+    year_end=today.year+1 if today.month>=8 else today.year
+    name=(class_name or '').strip().casefold()
+    for stage in CARD_STAGES:
+        names=[c.casefold() for c in stage]
+        if name in names:
+            year_end+=len(names)-1-names.index(name); break
+    return today.strftime('%d %b %Y'), date(year_end,7,31).strftime('%d %b %Y')
+
+CARD_RENEW_DAYS = 30      # a card is renewed (new dates) when it has expired or expires within this many days
+
+def _card_stage(class_name):
+    name=(class_name or '').strip().casefold()
+    for i, stage in enumerate(CARD_STAGES):
+        if name in [c.casefold() for c in stage]: return str(i)
+    return ''
+
+def _iso(d): return datetime.strptime(d, '%d %b %Y').date().isoformat()
+
+def card_dates(kind, ref_id, class_name=None, today=None):
+    """The dates printed on a card. They are kept, so reprinting a card gives the same dates, until the card is due:
+    it has expired or will within CARD_RENEW_DAYS, or the pupil has moved to a new stage. Then new dates are worked out and kept."""
+    today=today or date.today(); conn=db()
+    stage=_card_stage(class_name) if kind=='student' else ''
+    row=conn.execute('SELECT * FROM id_card_issues WHERE kind=? AND ref_id=?', (kind, ref_id)).fetchone()
+    if row and date.fromisoformat(row['expires']) > today + timedelta(days=CARD_RENEW_DAYS) and (kind!='student' or (row['stage'] or '')==stage):
+        return date.fromisoformat(row['issued']).strftime('%d %b %Y'), date.fromisoformat(row['expires']).strftime('%d %b %Y')
+    issued, expires = _staff_card_validity(today) if kind=='staff' else _student_card_validity(class_name, today)
+    conn.execute('INSERT INTO id_card_issues(kind,ref_id,issued,expires,stage) VALUES(?,?,?,?,?) ON CONFLICT(kind,ref_id) DO UPDATE SET issued=excluded.issued,expires=excluded.expires,stage=excluded.stage',
+                 (kind, ref_id, _iso(issued), _iso(expires), stage))
+    conn.commit()
+    return issued, expires
+
+def cards_due(today=None):
+    """Printed cards that are due for a new card: expired, expiring within CARD_RENEW_DAYS, or the pupil has moved up a stage."""
+    today=today or date.today(); conn=db(); soon=(today + timedelta(days=CARD_RENEW_DAYS)).isoformat()
+    students=[]
+    for r in conn.execute("SELECT i.*, s.first_name, s.last_name, c.name class_name FROM id_card_issues i JOIN students s ON s.id=i.ref_id LEFT JOIN classes c ON c.id=s.class_id "
+                          "WHERE i.kind='student' AND s.status='Active'").fetchall():
+        if r['expires'] <= soon or (r['stage'] or '') != _card_stage(r['class_name']): students.append(r)
+    live={r['id'] for r in _records('staff') if r['payload'].get('employment_status')!='Separated'}
+    staff=[r for r in conn.execute("SELECT * FROM id_card_issues WHERE kind='staff' AND expires<=?", (soon,)).fetchall() if r['ref_id'] in live]
+    return {'students': [r['ref_id'] for r in students], 'staff': [r['ref_id'] for r in staff]}
+
+
 def _ink_on(hex_colour):
     """Dark or white text, whichever reads better on the given background colour (WCAG contrast)."""
     h=hex_colour.lstrip('#'); rgb=[int(h[i:i+2],16)/255 for i in (0,2,4)]
@@ -3577,7 +3640,7 @@ def _card_date(value):
     except (TypeError,ValueError): return value or '—'
 
 def _student_card(s):
-    issued,expires=_card_validity()
+    issued,expires=card_dates('student', s['id'], s['class_name'])
     stream,colour=CLASS_GEMS.get((s['class_name'] or '').strip().lower(),('',''))
     dob=''
     if s['dob']:
@@ -3591,7 +3654,7 @@ def _student_card(s):
             'stripe':colour or '#50106e','ink':_ink_on(colour or '#50106e'),'issued':issued,'expires':expires}
 
 def _staff_card(r):
-    p=r['payload']; issued,expires=_card_validity()
+    p=r['payload']; issued,expires=card_dates('staff', r['id'])
     return {'kind':'Staff','name':p.get('full_name') or r['title'],'number':p.get('staff_number') or f"KGI-STF-{r['id']:04d}",'photo':p.get('passport_photo_path'),
             'lines':[('Position',p.get('position') or '—'),('Department',p.get('department') or '—'),('Phone',p.get('phone') or '—')],
             'back':[('Email',p.get('email') or '—'),('Employed since',_card_date(p.get('employment_date'))),('Qualifications',p.get('qualification') or '—')],
@@ -3612,9 +3675,12 @@ def student_id_cards():
     sql="SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active'"; args=[]
     if class_id: sql+=' AND s.class_id=?'; args.append(class_id)
     rows=db().execute(sql+' ORDER BY c.id,s.last_name,s.first_name',args).fetchall()
-    audit('view','id_card',None,f'Opened student ID cards ({class_name or "all classes"})')
+    due_only=request.args.get('due')=='1'
+    if due_only:
+        due=set(cards_due()['students']); rows=[r for r in rows if r['id'] in due]
+    audit('view','id_card',None,f'Opened student ID cards ({class_name or "all classes"}{", due for renewal" if due_only else ""})')
     return render_template('id_cards.html',cards=[_student_card(s) for s in rows],title='Student ID cards'+(f' · {class_name}' if class_name else ''),
-                           back_url=url_for('students'),classes=_class_options(),class_id=class_id,batch='students')
+                           back_url=url_for('students'),classes=_class_options(),class_id=class_id,batch='students',due_only=due_only,due_count=len(cards_due()['students']))
 
 @app.route('/id-cards/staff')
 @roles_required('Administrator','Proprietor','Accountant','Headteacher')
@@ -3622,9 +3688,12 @@ def staff_id_cards():
     rid=request.args.get('record_id','')
     rows=[r for r in _records('staff') if (not rid.isdigit() or r['id']==int(rid)) and r['payload'].get('employment_status')!='Separated']
     if rid.isdigit() and not rows: abort(404)
-    audit('view','id_card',int(rid) if rid.isdigit() else None,'Opened staff ID cards')
+    due_only=request.args.get('due')=='1'
+    if due_only:
+        due=set(cards_due()['staff']); rows=[r for r in rows if r['id'] in due]
+    audit('view','id_card',int(rid) if rid.isdigit() else None,'Opened staff ID cards'+(' (due for renewal)' if due_only else ''))
     return render_template('id_cards.html',cards=[_staff_card(r) for r in sorted(rows,key=lambda r:(r['payload'].get('full_name') or '').lower())],
-                           title='Staff ID cards',back_url=url_for('module_list',key='staff'),batch='staff')
+                           title='Staff ID cards',back_url=url_for('module_list',key='staff'),batch='staff',due_only=due_only,due_count=len(cards_due()['staff']))
 
 # -- pupil's report sheet (matches the school's printed report sheet) ----------------------------------------
 TERM_WORDS={'Term 1':'FIRST','Term 2':'SECOND','Term 3':'THIRD'}
