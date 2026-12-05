@@ -1,0 +1,15 @@
+{% extends 'base.html' %}{% block title %}Automatic messages · Kings Gate International School{% endblock %}{% block page_heading %}Automatic fee reminders{% endblock %}{% block content %}
+<div class="welcome-row"><div><h2>Automatic fee reminders</h2><p class="muted">Once a week, on the day you choose, every family owing at least the minimum gets a reminder. Nobody gets more than one reminder in 6 days, and every message is kept in the message log.</p></div><a class="btn ghost" href="{{ url_for('communications') }}">← Send messages</a></div>
+{% if not sms_ready %}<div class="panel warn-panel"><p><b>SMS is not switched on yet.</b> Reminders need the SMS settings (Arkesel) under Integrations{% if not whatsapp_ready %}, or the WhatsApp Business settings{% endif %}. Until then nothing is sent.</p></div>{% endif %}
+<form method="post" class="panel form-panel"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><div class="form-section"><div class="form-grid">
+<label class="check span-2"><input type="checkbox" name="reminders_on" value="1" {% if on %}checked{% endif %}> Send fee reminders automatically</label>
+<label>Day of the week<select name="reminders_day">{% for d in weekdays %}<option {% if d == day %}selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
+<label>Smallest balance that gets a reminder (GH₵)<input name="reminders_min" type="number" step="0.01" min="0" value="{{ minimum }}"></label>
+<label>Send by<select name="reminders_channel"><option value="sms" {% if channel == 'sms' %}selected{% endif %}>SMS</option><option value="whatsapp" {% if channel == 'whatsapp' %}selected{% endif %} {% if not whatsapp_ready %}disabled{% endif %}>WhatsApp, SMS if it fails{% if not whatsapp_ready %} (not set up){% endif %}</option></select></label>
+<label class="span-2">Message<textarea name="reminders_text" rows="4" maxlength="480">{{ text }}</textarea><small>You can use {guardian}, {student}, {class}, {balance} and {school}. Keep it short: every 160 characters is one more SMS.</small></label>
+</div></div><div class="form-actions"><button class="btn primary">Save</button></div></form>
+<div class="panel form-panel"><div class="form-section"><h3>Right now</h3>
+<p>{{ owing }} famil{{ 'y' if owing == 1 else 'ies' }} owe at least GH₵ {{ minimum }}.{% if result %} Last run: {{ result }}.{% endif %}</p>
+{% if sample %}<p class="muted small">Example message ({{ segments }} SMS):</p><blockquote class="sms-sample">{{ sample }}</blockquote>{% endif %}
+<form method="post"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="action" value="send_now"><button class="btn secondary" {% if not owing %}disabled{% endif %}>Send reminders now</button></form></div></div>
+{% endblock %}

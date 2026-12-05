@@ -235,6 +235,11 @@ def init_db():
       action TEXT NOT NULL, entity TEXT, entity_id INTEGER, details TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS fee_adjustments (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL REFERENCES students(id), invoice_no TEXT NOT NULL,
+      kind TEXT NOT NULL, amount REAL NOT NULL CHECK(amount > 0), reason TEXT NOT NULL, created_by INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS promotions (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by INTEGER,
+      academic_year TEXT, changes_json TEXT NOT NULL, snapshot TEXT, undone INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS bece_results (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
       exam_year INTEGER NOT NULL, subject TEXT NOT NULL, grade INTEGER NOT NULL CHECK(grade BETWEEN 0 AND 9), updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(student_id, exam_year, subject));
@@ -1630,7 +1635,7 @@ def audit_page():
 # intentionally marked as configuration-dependent and are not simulated.
 MODULES = {
  'staff': {'label':'Staff & HR','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Staff profiles, employment, qualifications, responsibilities and leave records. Payroll calculations require a separately configured payroll policy.','fields':[
-  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
+  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
  'subjects': {'label':'Subjects & Teaching','roles':{'Administrator','Headteacher'},'description':'Subject catalogue and class allocation records.','fields':[
   ('subject_name','Subject name','text',True),('subject_code','Subject code','text',False),('class_name','Class','class',True),('teacher_name','Assigned teacher','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
  'attendance': {'label':'Student Attendance','roles':{'Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher'},'description':'Record attendance by date and class. Staff assigned to a class are restricted to that class.','fields':[
@@ -1979,9 +1984,9 @@ MODULES['leave'] = {'label':'Staff Leave','roles':{'Administrator','Headteacher'
   'fields':[('staff_name','Staff member','text',True),('leave_type','Leave type','select:Annual|Sick|Maternity|Paternity|Compassionate|Study|Unpaid',True),
   ('start_date','First day of leave','date',True),('end_date','Last day of leave','date',True),('leave_status','Decision','select:Pending|Approved|Rejected|Cancelled',True),('notes','Reason or notes','textarea',False)]}
 MODULES['payroll'] = {'label':'Payroll','roles':{'Administrator','Proprietor','Accountant'},
-  'description':'Monthly pay records. The employee SSNIT contribution is worked out from basic salary at the rate set by SSNIT_EMPLOYEE_RATE (default 5.5%). Enter income tax (PAYE) as calculated by the school accountant. Confirm all rates with the Ghana Revenue Authority and SSNIT before paying staff.',
+  'description':'Monthly pay records. The employee SSNIT contribution is worked out from basic salary at the rate set by SSNIT_EMPLOYEE_RATE (default 5.5%). PAYE is worked out automatically from the Ghana Revenue Authority monthly bands for the pay month (leave the PAYE box blank), or type a figure to use your own. Confirm rates with GRA and SSNIT before paying staff.',
   'fields':[('staff_name','Staff member','text',True),('pay_month','Pay month (YYYY-MM)','text',True),('basic_salary','Basic salary (GHS)','number',True),('allowances','Allowances (GHS)','number',False),
-  ('income_tax','Income tax / PAYE (GHS)','number',False),('other_deductions','Other deductions (GHS)','number',False),('payroll_status','Status','select:Draft|Approved|Paid',True),('notes','Notes','textarea',False)]}
+  ('income_tax','Income tax / PAYE (GHS) — leave blank to work it out from the GRA bands','number',False),('other_deductions','Other deductions (GHS)','number',False),('payroll_status','Status','select:Draft|Approved|Paid',True),('notes','Notes','textarea',False)]}
 MODULES['fee-structure'] = {'label':'Fee Structures','roles':{'Administrator','Proprietor','Accountant'},
   'description':'Set the fee items for each class, term and year. Use "Generate invoices" to create one invoice per student from these items.',
   'fields':[('class_name','Class','class',True),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),('item_name','Fee item (for example Tuition)','text',True),('amount_cedis','Amount (GHS)','number',True),('due_date','Due date','date',False)]}
@@ -2119,10 +2124,16 @@ def _v3_validate(key, payload, record_id):
             if r['id'] != rid and _same_name(r['payload'].get('staff_name'), payload['staff_name']) and r['payload'].get('pay_month') == month:
                 raise ValueError('A payroll record for this staff member and month already exists.')
         basic, allowances = _num(payload.get('basic_salary')), _num(payload.get('allowances'))
-        tax, other = _num(payload.get('income_tax')), _num(payload.get('other_deductions'))
+        other = _num(payload.get('other_deductions'))
         if basic <= 0: raise ValueError('Basic salary must be greater than zero.')
         gross = basic + allowances
         ssnit = round(basic * SSNIT_EMPLOYEE_RATE / 100, 2)
+        chargeable = round(gross - ssnit, 2)
+        if str(payload.get('income_tax', '')).strip() == '':
+            tax = paye_for(chargeable, month); payload.update(income_tax=tax, paye_auto=True, paye_bands=paye_band_label(month))
+        else:
+            tax = _num(payload.get('income_tax')); payload.update(paye_auto=False)
+        payload['chargeable_income'] = chargeable
         deductions = round(ssnit + tax + other, 2)
         if deductions > gross: raise ValueError('Total deductions are more than gross pay.')
         payload.update(gross_pay=round(gross, 2), ssnit_employee=ssnit, ssnit_employer=round(basic * SSNIT_EMPLOYER_RATE / 100, 2),
@@ -2204,6 +2215,49 @@ def leave_balances():
     return render_template('leave_balances.html', rows=rows, year=year)
 
 # -- payroll ---------------------------------------------------------------------------------------------
+# GRA monthly PAYE bands for resident individuals: (band width, rate %). The last band has no limit.
+PAYE_BANDS_2026 = [(588.00, 0), (80.00, 5), (100.00, 10), (2900.00, 17.5), (16000.00, 25), (30332.00, 30), (None, 35)]   # from 1 Sep 2026 (Act 1178)
+PAYE_BANDS_2024 = [(490.00, 0), (110.00, 5), (130.00, 10), (3166.67, 17.5), (16000.00, 25), (30520.00, 30), (None, 35)]  # 2024 to Aug 2026
+
+def paye_bands_for(month):
+    return PAYE_BANDS_2026 if (month or '') >= '2026-09' else PAYE_BANDS_2024
+
+def paye_band_label(month):
+    return 'GRA monthly bands from 1 September 2026' if (month or '') >= '2026-09' else 'GRA 2024 monthly bands'
+
+def paye_for(chargeable, month):
+    """Monthly PAYE on chargeable income (gross pay less the employee's SSNIT), band by band."""
+    left, tax = max(0.0, float(chargeable)), 0.0
+    for width, rate in paye_bands_for(month):
+        part = left if width is None else min(left, width)
+        tax += part * rate / 100; left -= part
+        if left <= 0: break
+    return round(tax, 2)
+
+@app.route('/payroll/bank-advice')
+@roles_required('Administrator', 'Proprietor', 'Accountant')
+def bank_advice():
+    """One letter per bank listing each staff member's net pay for the month, for the school's bank to pay salaries."""
+    month = request.args.get('month', date.today().strftime('%Y-%m')).strip()
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month): abort(400)
+    staff = _records('staff')
+    def bank_of(name):
+        for r in staff:
+            if _same_name(r['payload'].get('full_name'), name): return r['payload']
+        return {}
+    banks, missing = {}, []
+    for r in _records('payroll'):
+        p = r['payload']
+        if p.get('pay_month') != month or p.get('payroll_status') not in ('Approved', 'Paid'): continue
+        b = bank_of(p.get('staff_name'))
+        if not b.get('account_number'): missing.append(p.get('staff_name')); continue
+        banks.setdefault((b.get('bank_name') or 'Bank not named', b.get('bank_branch') or ''), []).append(
+            {'name': p.get('staff_name'), 'account_name': b.get('account_name') or p.get('staff_name'), 'account_number': b.get('account_number'), 'net': _num(p.get('net_pay'))})
+    letters = [{'bank': k[0], 'branch': k[1], 'rows': sorted(v, key=lambda x: x['name']), 'total': round(sum(x['net'] for x in v), 2)} for k, v in sorted(banks.items())]
+    audit('view', 'bank_advice', None, f'Bank advice for {month}')
+    return render_template('bank_advice.html', month=month, month_label=datetime.strptime(month + '-01', '%Y-%m-%d').strftime('%B %Y'),
+                           letters=letters, missing=missing, today=date.today().strftime('%d %B %Y'))
+
 @app.route('/payroll/summary')
 @roles_required(*FINANCE_VIEW_ROLES)
 def payroll_summary():
@@ -2370,6 +2424,296 @@ def computer_lab():
     for r in this_month: by_class[r['payload'].get('class_name','')]=by_class.get(r['payload'].get('class_name',''),0)+1
     return render_template('computer_lab.html',counts=counts,conditions=conditions,total=len(devices),in_use=in_use,attention=attention,
                            recent=sessions[:8],sessions_month=len(this_month),pupils_month=pupils,by_class=sorted(by_class.items()),month_label=date.today().strftime('%B %Y'))
+
+# -- end-of-year promotion ----------------------------------------------------------------------------------
+def class_rank(name):
+    """Position of a class in the school's order, so each class knows the one above it. None if unknown."""
+    n = (name or '').strip().lower()
+    m = re.match(r'(creche|nursery|kindergarten|kg|basic|primary|class|jhs|j\.h\.s)\s*(\d*)', n)
+    if not m: return None
+    kind, num = m.group(1), int(m.group(2) or 1)
+    if kind == 'creche': return 0
+    if kind == 'nursery': return 1 + num * 0.1
+    if kind in ('kindergarten', 'kg'): return 3 + num
+    if kind in ('basic', 'primary', 'class'): return 10 + num
+    return 16 + num                                    # JHS 1-3 = Basic 7-9
+
+def default_next_classes(classes):
+    """{class_id: next class_id, or 'graduate' for the top class, or None when unknown}."""
+    ranked = [(class_rank(c['name']), c['id']) for c in classes if class_rank(c['name']) is not None]
+    out = {}
+    for c in classes:
+        r = class_rank(c['name'])
+        if r is None: out[c['id']] = None; continue
+        higher = sorted((rr, cid) for rr, cid in ranked if rr > r)
+        out[c['id']] = higher[0][1] if higher else 'graduate'
+    return out
+
+def _snapshot_database(label):
+    """Copy the whole database before a big change, next to the daily backups."""
+    folder = backup_dir(); os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, f"before_{label}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db")
+    src = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        dst = sqlite3.connect(target)
+        try: src.backup(dst)
+        finally: dst.close()
+        os.chmod(target, 0o600)
+    finally: src.close()
+    return target
+
+@app.route('/students/promotion', methods=['GET', 'POST'])
+@roles_required('Administrator', 'Headteacher')
+def promotion():
+    conn = db()
+    classes = conn.execute('SELECT id,name FROM classes WHERE active=1').fetchall()
+    classes = sorted(classes, key=lambda c: (class_rank(c['name']) if class_rank(c['name']) is not None else 99, c['name']))
+    pupils = conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,s.class_id FROM students s WHERE s.status='Active' AND s.class_id IS NOT NULL ORDER BY s.last_name,s.first_name").fetchall()
+    by_class = {}
+    for p in pupils: by_class.setdefault(p['class_id'], []).append(p)
+    defaults = default_next_classes(classes)
+    last = conn.execute('SELECT * FROM promotions WHERE undone=0 ORDER BY id DESC LIMIT 1').fetchone()
+    cur = _current_term()
+    year_label = request.form.get('academic_year') or (cur[0] if cur else f'{date.today().year}/{date.today().year + 1}')
+    if request.method == 'POST' and request.form.get('action') == 'undo':
+        if not last: flash('There is no promotion to undo.', 'error'); return redirect(url_for('promotion'))
+        changes = json.loads(last['changes_json']); restored = skipped = 0
+        for sid, old_cls, old_status, new_cls, new_status in changes:
+            now = conn.execute('SELECT class_id,status FROM students WHERE id=?', (sid,)).fetchone()
+            if not now or now['class_id'] != new_cls or now['status'] != new_status: skipped += 1; continue   # changed since: leave it
+            conn.execute('UPDATE students SET class_id=?,status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (old_cls, old_status, sid)); restored += 1
+        conn.execute('UPDATE promotions SET undone=1 WHERE id=?', (last['id'],)); conn.commit()
+        audit('undo', 'promotion', last['id'], f'Undid promotion: {restored} pupil(s) restored, {skipped} left as they are')
+        flash(f'Promotion undone: {restored} pupil{"" if restored == 1 else "s"} back in their previous class.' + (f' {skipped} had been changed since and were left as they are.' if skipped else ''), 'success')
+        return redirect(url_for('promotion'))
+    if request.method == 'POST':
+        if request.form.get('confirm', '').strip().upper() != 'PROMOTE':
+            flash('Type PROMOTE in the box to confirm.', 'error')
+        else:
+            plan = {}
+            valid_ids = {c['id'] for c in classes}
+            for c in classes:
+                v = request.form.get(f'next_{c["id"]}', '')
+                plan[c['id']] = 'graduate' if v == 'graduate' else 'stay' if v in ('', 'stay') else int(v) if v.isdigit() and int(v) in valid_ids else 'stay'
+            snapshot = _snapshot_database('promotion')
+            changes = []; moved = graduated = repeating = 0
+            for c in classes:
+                target = plan[c['id']]
+                for p in by_class.get(c['id'], []):
+                    if request.form.get(f'stay_{p["id"]}') or target == 'stay': repeating += 1; continue
+                    if target == 'graduate':
+                        conn.execute("UPDATE students SET status='Graduated',updated_at=CURRENT_TIMESTAMP WHERE id=?", (p['id'],))
+                        changes.append([p['id'], c['id'], 'Active', c['id'], 'Graduated']); graduated += 1
+                        conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)', (p['id'], c['name'], year_label, 'Promotion', 'Graduated'))
+                    else:
+                        conn.execute('UPDATE students SET class_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (target, p['id']))
+                        changes.append([p['id'], c['id'], 'Active', target, 'Active']); moved += 1
+                        conn.execute('INSERT INTO enrolment_history(student_id,class_name,academic_year,term,status) VALUES(?,?,?,?,?)', (p['id'], next(x['name'] for x in classes if x['id'] == target), year_label, 'Promotion', 'Active'))
+            conn.execute('INSERT INTO promotions(created_by,academic_year,changes_json,snapshot) VALUES(?,?,?,?)', (current_user()['id'], year_label, json.dumps(changes), os.path.basename(snapshot)))
+            conn.commit()
+            audit('promote', 'students', None, f'Promotion for {year_label}: {moved} moved up, {graduated} graduated, {repeating} repeating')
+            flash(f'Promotion done for {year_label}: {moved} pupil{"" if moved == 1 else "s"} moved up, {graduated} graduated, {repeating} repeating. A backup was saved first, and this can be undone below.', 'success')
+            return redirect(url_for('promotion'))
+    return render_template('promotion.html', classes=classes, by_class=by_class, defaults=defaults, last=last, year_label=year_label,
+                           last_summary=(json.loads(last['changes_json']) if last else None), form=request.form if request.method == 'POST' else None)
+
+# -- statements of account and write-offs -------------------------------------------------------------------
+WRITE_OFF_ROLES = ('Administrator', 'Proprietor', 'Accountant')
+
+def _can_view_statement(student_id):
+    u = current_user()
+    if not u: return False
+    if u['role'] in ('Administrator', 'Accountant', 'Proprietor', 'Headteacher'): return True
+    if u['role'] == 'Parent/Guardian':
+        return db().execute('SELECT 1 FROM parent_children WHERE user_id=? AND student_id=?', (u['id'], student_id)).fetchone() is not None
+    if u['role'] == 'Student': return u['student_id'] == student_id
+    return False
+
+def statement_lines(student_id):
+    """Every money movement for one pupil in date order with a running balance (positive = owes the school)."""
+    conn = db(); lines = []
+    invoices = conn.execute('SELECT * FROM fee_invoices WHERE student_id=?', (student_id,)).fetchall()
+    writeoffs = {}
+    for w in conn.execute('SELECT * FROM fee_adjustments WHERE student_id=? ORDER BY created_at,id', (student_id,)).fetchall():
+        writeoffs.setdefault(w['invoice_no'], []).append(w)
+    for i in invoices:
+        day = (i['created_at'] or i['due_date'] or '')[:10]
+        lines.append({'date': day, 'kind': 'Bill', 'ref': i['invoice_no'], 'text': f"{i['description']} · {i['academic_year']} {i['term']} (due {i['due_date']})", 'debit': float(i['amount']), 'credit': 0.0})
+        wo_total = sum(float(w['amount']) for w in writeoffs.get(i['invoice_no'], []))
+        plain_discount = round(float(i['discount']) - wo_total, 2)
+        if plain_discount > 0.004:
+            lines.append({'date': day, 'kind': 'Discount', 'ref': i['invoice_no'], 'text': 'Discount or scholarship', 'debit': 0.0, 'credit': plain_discount})
+        for w in writeoffs.get(i['invoice_no'], []):
+            lines.append({'date': (w['created_at'] or '')[:10], 'kind': 'Write-off', 'ref': i['invoice_no'], 'text': f"Written off: {w['reason']}", 'debit': 0.0, 'credit': float(w['amount'])})
+    for f in conn.execute('SELECT * FROM fees WHERE student_id=?', (student_id,)).fetchall():
+        lines.append({'date': f['payment_date'], 'kind': 'Payment', 'ref': f['receipt_no'], 'text': f"{f['payment_method']} · {f['purpose']}", 'debit': 0.0, 'credit': float(f['amount'])})
+    for r in _records('refunds', 'AND student_id=?', (student_id,)):
+        if r['payload'].get('refund_status') == 'Paid':
+            lines.append({'date': r['payload'].get('event_date') or r['event_date'] or '', 'kind': 'Refund', 'ref': f"RF-{r['id']}", 'text': f"Refund · {r['payload'].get('refund_reason', '')}", 'debit': _num(r['payload'].get('amount_cedis')), 'credit': 0.0})
+    order = {'Bill': 0, 'Discount': 1, 'Write-off': 2, 'Refund': 3, 'Payment': 4}
+    lines.sort(key=lambda l: (l['date'] or '', order[l['kind']]))
+    bal = 0.0
+    for l in lines:
+        bal = round(bal + l['debit'] - l['credit'], 2); l['balance'] = bal
+    return lines, bal
+
+@app.route('/students/<int:student_id>/statement')
+@login_required
+def student_statement(student_id):
+    if not _can_view_statement(student_id): abort(403)
+    s = db().execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?', (student_id,)).fetchone()
+    if not s: abort(404)
+    lines, balance = statement_lines(student_id)
+    open_invoices = [i for i in _open_invoices(db(), student_id) if i['balance'] > 0.004] if current_user()['role'] in WRITE_OFF_ROLES else []
+    return render_template('statement.html', s=s, lines=lines, balance=balance, open_invoices=open_invoices, printed=date.today().strftime('%d %B %Y'),
+                           totals={'debit': round(sum(l['debit'] for l in lines), 2), 'credit': round(sum(l['credit'] for l in lines), 2)})
+
+@app.route('/invoices/<invoice_no>/write-off', methods=['POST'])
+@roles_required(*WRITE_OFF_ROLES)
+def invoice_write_off(invoice_no):
+    conn = db(); inv = conn.execute('SELECT * FROM fee_invoices WHERE invoice_no=?', (invoice_no,)).fetchone()
+    if not inv: abort(404)
+    back = redirect(url_for('student_statement', student_id=inv['student_id']))
+    reason = request.form.get('reason', '').strip()
+    try: amount = round(float(request.form.get('amount', '')), 2)
+    except ValueError: amount = 0
+    outstanding = next((i['balance'] for i in _open_invoices(conn, inv['student_id']) if i['invoice_no'] == invoice_no), 0)
+    if amount <= 0: flash('Enter the amount to write off.', 'error'); return back
+    if amount > outstanding + 0.004: flash(f'You can write off at most GH₵ {outstanding:,.2f}, the amount still owed on this bill.', 'error'); return back
+    if len(reason) < 5: flash('Give the reason for the write-off (at least 5 characters).', 'error'); return back
+    conn.execute('UPDATE fee_invoices SET discount=round(discount+?,2) WHERE id=?', (amount, inv['id']))
+    conn.execute('INSERT INTO fee_adjustments(student_id,invoice_no,kind,amount,reason,created_by) VALUES(?,?,?,?,?,?)', (inv['student_id'], invoice_no, 'Write-off', amount, reason, current_user()['id']))
+    conn.commit(); audit('write_off', 'invoice', inv['id'], f'{invoice_no}: GHS {amount:.2f} written off. Reason: {reason}')
+    flash(f'GH₵ {amount:,.2f} written off {invoice_no}. Balances and arrears are updated.', 'success')
+    return back
+
+def whatsapp_ready(): return INT.whatsapp_ready()
+app.jinja_env.globals.update(whatsapp_link=lambda phone, text: INT.whatsapp_link(INT.normalize_phone(phone), text))
+
+def send_whatsapp_or_sms(channel, pairs):
+    """Send by WhatsApp when chosen and switched on, falling back to SMS for any that fail; otherwise SMS.
+    Each result carries the channel actually used."""
+    results = [None] * len(pairs)
+    if channel == 'whatsapp' and INT.whatsapp_ready():
+        for i, r in enumerate(INT.send_whatsapp(pairs)): results[i] = dict(r, channel='whatsapp')
+    retry = [i for i, r in enumerate(results) if not r or not r['ok']]
+    if retry:
+        if not INT.status()['sms']['ready']:
+            if all(r is None for r in results): raise INT.NotConfigured('SMS is not switched on. Add the Arkesel settings first (or the WhatsApp settings).')
+        else:
+            for i, r in zip(retry, INT.send_sms([pairs[i] for i in retry])): results[i] = dict(r, channel='sms')
+    return [r or {'recipient': pairs[i][0], 'ok': False, 'ref': '', 'error': 'Not sent', 'channel': channel} for i, r in enumerate(results)]
+
+# -- automatic fee reminders and results by SMS -------------------------------------------------------------
+def get_setting(key, default=''):
+    row = db().execute('SELECT value FROM app_settings WHERE key=?', (key,)).fetchone()
+    return row['value'] if row else default
+
+def set_setting(key, value):
+    db().execute('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', (key, str(value)))
+
+WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+DEFAULT_REMINDER = ('Dear {guardian}, this is a reminder from {school} that the fees balance for {student} is {balance}. '
+                    'Please pay at the school office or by mobile money. Thank you.')
+AUTO_ROLES = ('Administrator', 'Proprietor', 'Accountant', 'Headteacher')
+
+def run_fee_reminders(force=False):
+    """Send the automatic fee reminder to every family that owes at least the minimum, at most once every 6 days per
+    phone number. Runs from the hourly background check on the chosen weekday, or at once when forced."""
+    if get_setting('reminders_on', '0') != '1' and not force: return None
+    today = date.today().isoformat()
+    if not force and (WEEKDAYS[date.today().weekday()] != get_setting('reminders_day', 'Monday') or get_setting('reminders_last') == today): return None
+    channel = get_setting('reminders_channel', 'sms')
+    minimum = _num(get_setting('reminders_min', '1'))
+    template = get_setting('reminders_text', DEFAULT_REMINDER) or DEFAULT_REMINDER
+    groups = [g for g in _audience_groups('owing') if g['balance'] >= minimum and g['phone']]
+    recent = {r[0] for r in db().execute("SELECT recipient FROM message_log WHERE subject='Fee reminder' AND status='Sent' AND created_at>=datetime('now','-6 days')")}
+    groups = [g for g in groups if g['phone'] not in recent][:MAX_MESSAGE_RECIPIENTS]
+    set_setting('reminders_last', today); db().commit()
+    if not groups: set_setting('reminders_result', f'{today}: nobody needed a reminder'); db().commit(); return 0
+    pairs = [(g['phone'], _fill(template, _group_values(g))) for g in groups]
+    try:
+        results = send_whatsapp_or_sms(channel, pairs)
+    except INT.IntegrationError as exc:
+        set_setting('reminders_result', f'{today}: not sent — {exc}'); db().commit(); return 0
+    sent = 0
+    for g, (phone, text), res in zip(groups, pairs, results):
+        _log_message(res.get('channel', channel), phone, 'Fee reminder', text, res['ok'], res.get('ref', ''), res.get('error', ''), g.get('student_id')); sent += res['ok']
+    set_setting('reminders_result', f'{today}: {sent} of {len(pairs)} reminder(s) sent'); db().commit()
+    return sent
+
+def _reminders_in_background():
+    def work():
+        with app.test_request_context('/'):
+            try: run_fee_reminders()
+            except Exception: app.logger.exception('Automatic fee reminders failed')
+    threading.Thread(target=work, daemon=True).start()
+
+@app.route('/communications/automatic', methods=['GET', 'POST'])
+@roles_required(*AUTO_ROLES)
+def automatic_messages():
+    if request.method == 'POST':
+        f = request.form
+        if f.get('action') == 'send_now':
+            n = run_fee_reminders(force=True)
+            flash(get_setting('reminders_result') or f'{n} reminder(s) sent.', 'success' if n else 'warning')
+            return redirect(url_for('automatic_messages'))
+        day = f.get('reminders_day', 'Monday'); channel = f.get('reminders_channel', 'sms')
+        if day not in WEEKDAYS or channel not in ('sms', 'whatsapp'): abort(400)
+        try: minimum = max(0.0, round(float(f.get('reminders_min', '1') or 1), 2))
+        except ValueError: flash('Enter the smallest balance that gets a reminder.', 'error'); return redirect(url_for('automatic_messages'))
+        text = f.get('reminders_text', '').strip() or DEFAULT_REMINDER
+        if len(text) > 480: flash('Keep the reminder under 480 characters (3 SMS).', 'error'); return redirect(url_for('automatic_messages'))
+        for k, v in (('reminders_on', '1' if f.get('reminders_on') else '0'), ('reminders_day', day), ('reminders_min', minimum), ('reminders_text', text), ('reminders_channel', channel)): set_setting(k, v)
+        db().commit(); audit('update', 'settings', None, f'Automatic fee reminders {"on" if f.get("reminders_on") else "off"}, {day}, minimum GHS {minimum:.2f}')
+        flash('Automatic fee reminders saved.', 'success'); return redirect(url_for('automatic_messages'))
+    owing = [g for g in _audience_groups('owing') if g['balance'] >= _num(get_setting('reminders_min', '1')) and g['phone']]
+    sample = _fill(get_setting('reminders_text', DEFAULT_REMINDER), _group_values(owing[0])) if owing else ''
+    return render_template('automatic_messages.html', on=get_setting('reminders_on', '0') == '1', day=get_setting('reminders_day', 'Monday'),
+                           minimum=get_setting('reminders_min', '1'), text=get_setting('reminders_text', DEFAULT_REMINDER), channel=get_setting('reminders_channel', 'sms'),
+                           result=get_setting('reminders_result'), weekdays=WEEKDAYS, owing=len(owing), sample=sample, segments=INT.sms_segments(sample) if sample else 0,
+                           whatsapp_ready=whatsapp_ready())
+
+def results_message(sheet):
+    """One short message with a pupil's term results, built from their report sheet."""
+    st = sheet['student']; done = [x for x in sheet['subjects'] if x['total'] is not None]
+    avg = sum(x['total'] for x in done) / len(done) if done else None
+    parts = [f"Kings Gate Intl Sch: {st['first_name']} {st['last_name']}'s {sheet['term']} {sheet['year']} results."]
+    if avg is not None: parts.append(f"Average {avg:.0f}%" + (f", position {sheet['position']} of {sheet['roll']}" if sheet['position'] else '') + '.')
+    if done: parts.append(' '.join(f"{BECE_SHORT.get(x['name'], x['name'][:8])} {x['total']:.0f}" for x in done) + '.')
+    if sheet['begins']: parts.append(f"Next term begins {sheet['begins'].title()}.")
+    return ' '.join(parts)
+
+@app.route('/reports/results-sms', methods=['GET', 'POST'])
+@roles_required('Administrator', 'Headteacher', 'Proprietor', 'Accountant', 'Class Teacher')
+def results_sms():
+    """Send each pupil's term results to their parent by SMS or WhatsApp, after a preview."""
+    class_name = request.values.get('class_name', '').strip(); year = request.values.get('academic_year', '').strip(); term = request.values.get('term', '').strip()
+    sc = class_scope(current_user())
+    if sc is not None and class_name not in sc: abort(403)
+    if not class_name or not year or term not in TERM_WORDS:
+        flash('Choose a class, an academic year and a term first.', 'error'); return redirect(url_for('report_cards'))
+    pupils = db().execute("SELECT s.*,c.name class_name FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND c.name=? ORDER BY s.last_name,s.first_name", (class_name,)).fetchall()
+    marks = {p['id']: _subject_parts(p['id'], year, term) for p in pupils}
+    rows = []
+    for p in pupils:
+        phone = INT.normalize_phone(p['guardian_phone'])
+        rows.append({'student': p, 'phone': phone, 'text': results_message(_report_sheet(p, year, term, marks)), 'has_marks': bool(marks.get(p['id']))})
+    sendable = [r for r in rows if r['phone'] and r['has_marks']]
+    channel = request.form.get('channel', 'sms')
+    if request.method == 'POST':
+        if not request.form.get('confirm'): flash('Tick the box to confirm sending.', 'error')
+        else:
+            try: results = send_whatsapp_or_sms(channel, [(r['phone'], r['text']) for r in sendable])
+            except INT.IntegrationError as exc: flash(str(exc), 'error'); return redirect(request.full_path)
+            ok = 0
+            for r, res in zip(sendable, results):
+                _log_message(res.get('channel', channel), r['phone'], f'Results {term} {year}', r['text'], res['ok'], res.get('ref', ''), res.get('error', ''), r['student']['id']); ok += res['ok']
+            db().commit(); audit('send', 'results_sms', None, f'{class_name} {year} {term}: {ok} of {len(sendable)} sent')
+            flash(f'{ok} of {len(sendable)} results message{"" if len(sendable) == 1 else "s"} sent.', 'success' if ok == len(sendable) else 'warning')
+            return redirect(url_for('report_cards', class_name=class_name, academic_year=year, term=term))
+    return render_template('results_sms.html', rows=rows, sendable=sendable, class_name=class_name, year=year, term=term,
+                           whatsapp_ready=whatsapp_ready(), segments=max((INT.sms_segments(r['text']) for r in sendable), default=0))
 
 # -- BECE results (WAEC) -------------------------------------------------------------------------------------
 # Grades run 1 (highest) to 9 (lowest); 'P' on a WAEC slip means pending. Aggregate = the four core subjects plus the
@@ -3564,6 +3908,7 @@ def _daily_backup():
         try:
             auto_backup()
             threading.Thread(target=email_pending_backup, daemon=True).start()
+            _reminders_in_background()
         except Exception: app.logger.exception('Backup check failed')
 
 

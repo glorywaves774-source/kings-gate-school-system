@@ -1,0 +1,15 @@
+{% extends 'base.html' %}{% block title %}End-of-year promotion · Kings Gate International School{% endblock %}{% block page_heading %}End-of-year promotion{% endblock %}{% block content %}
+<div class="welcome-row"><div><h2>Move pupils up for the new school year</h2><p class="muted">Every active pupil moves to the class shown beside their class. Pupils in the top class are marked Graduated. Tick any pupil who should repeat. A full backup is saved first, and the latest promotion can be undone.</p></div><a class="btn ghost" href="{{ url_for('students') }}">← Student records</a></div>
+{% if last %}<form method="post" class="panel promo-last"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="action" value="undo">
+<div><h3>Latest promotion</h3><p class="muted">{{ last.academic_year }} · {{ last.created_at[:16] }} · {{ last_summary|length }} pupil{{ '' if last_summary|length == 1 else 's' }} changed. Undo puts them back in their previous class (pupils changed since are left as they are).</p></div>
+<button class="btn ghost">Undo this promotion</button></form>{% endif %}
+<form method="post" class="panel table-panel"><input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<div class="panel-head"><div><h3>Promotion plan</h3><p class="muted">Check each row. Change "Moves to" if your class order is different.</p></div><label class="promo-year">New school year <input name="academic_year" value="{{ year_label }}" required></label></div>
+<div class="table-wrap"><table><thead><tr><th>Class now</th><th>Active pupils</th><th>Moves to</th><th>Pupils who repeat</th></tr></thead><tbody>
+{% for c in classes %}{% set kids = by_class.get(c.id, []) %}{% set d = defaults.get(c.id) %}<tr>
+<td><b>{{ c.name }}</b></td><td>{{ kids|length }}</td>
+<td><select name="next_{{ c.id }}" aria-label="Class after {{ c.name }}"><option value="stay" {% if d is none %}selected{% endif %}>Stays in {{ c.name }}</option>{% for o in classes if o.id != c.id %}<option value="{{ o.id }}" {% if d == o.id %}selected{% endif %}>{{ o.name }}</option>{% endfor %}<option value="graduate" {% if d == 'graduate' %}selected{% endif %}>Graduated (leaves the school)</option></select></td>
+<td>{% if kids %}<details><summary class="text-link">Choose repeaters</summary><div class="promo-kids">{% for p in kids %}<label class="check"><input type="checkbox" name="stay_{{ p.id }}" value="1"> {{ p.first_name }} {{ p.last_name }} <small class="muted">{{ p.admission_no }}</small></label>{% endfor %}</div></details>{% else %}<span class="muted">—</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<div class="form-section promo-confirm"><label>Type PROMOTE to confirm<input name="confirm" autocomplete="off" placeholder="PROMOTE" required></label><button class="btn primary">Promote pupils</button></div></form>
+{% endblock %}

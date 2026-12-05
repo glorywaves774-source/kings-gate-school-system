@@ -381,3 +381,18 @@ th,td{padding-left:12px;padding-right:12px}
 .agg{font-size:16px}
 .bece-import{padding:18px 22px}
 @media(min-width:761px){.kg-ready{top:auto;bottom:16px}}
+.promo-last{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between;padding:16px 22px}.promo-last h3{margin:0 0 4px}
+.promo-year{display:flex;gap:8px;align-items:center;font-size:14px}.promo-year input{width:9em}
+.promo-kids{display:grid;gap:4px;margin-top:8px;max-height:260px;overflow:auto}
+.promo-confirm{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;padding:16px 22px}
+/* Statement of account */
+.statement-sheet .num{text-align:right;white-space:nowrap}.statement-table td,.statement-table th{font-size:13px}
+.statement-table .st-payment td,.statement-table .st-writeoff td,.statement-table .st-discount td{color:#15774a}.statement-table .st-total td{border-top:2px solid #211a2d}
+.statement-sheet b.owe{color:#8a1c2e}.statement-sheet b.ok{color:#15774a}
+.write-off-panel{padding:18px 22px}.write-off-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:10px 0;border-top:1px solid #eee}
+.write-off-form span{flex:1 1 260px}
+@media print{.no-print{display:none!important}}
+.warn-panel{padding:14px 22px;background:#fff7e0;border-color:#f0d27a}.sms-sample{margin:6px 0 14px;padding:10px 14px;border-left:3px solid #50106e;background:#f7f2fa;border-radius:6px}
+.results-send{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;padding:16px 22px}
+.comms-links{display:flex;justify-content:flex-end;margin-bottom:12px}.wa-link{display:inline-block;margin-left:8px;font-size:13px;color:#128c4a}
+.bank-letter{margin-bottom:24px}.bank-letter p{line-height:1.6}.letter-date{text-align:right}@media print{.bank-letter{break-after:page}}

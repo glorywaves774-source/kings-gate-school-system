@@ -1,0 +1,16 @@
+{% extends 'base.html' %}{% block title %}Bank advice {{ month_label }} · Kings Gate International School{% endblock %}{% block page_heading %}Salary bank advice{% endblock %}{% block content %}
+<div class="receipt-actions no-print"><a class="btn ghost" href="{{ url_for('payroll_summary', month=month) }}">← Payroll summary</a>
+<form method="get" class="idc-filter"><label>Month<input type="month" name="month" value="{{ month }}"></label><button class="btn secondary">Show</button></form>{% if letters %}<button class="btn primary" data-print>Print letters</button>{% endif %}</div>
+{% if missing %}<div class="panel warn-panel no-print"><p><b>Not included — no bank account on record:</b> {{ missing|join(', ') }}. Add the bank details in Staff &amp; HR.</p></div>{% endif %}
+{% for l in letters %}<article class="receipt-sheet bank-letter">
+<div class="receipt-head"><div class="receipt-crest">K</div><div><h2>KINGS GATE INTERNATIONAL SCHOOL</h2><p>Private Mail Bag, Saboba, Northern Region, Ghana</p><p>Tel: 0244 648 071 / 0544 154 300</p></div></div>
+<p class="letter-date">{{ today }}</p>
+<p>The Manager<br>{{ l.bank }}{% if l.branch %}<br>{{ l.branch }} Branch{% endif %}</p>
+<p>Dear Sir/Madam,</p><p><b>SALARY PAYMENT FOR {{ month_label|upper }}</b></p>
+<p>Please credit the accounts below with the amounts shown and debit the school's account with the total of <b>GH₵ {{ '{:,.2f}'.format(l.total) }}</b>.</p>
+<div class="table-wrap"><table class="statement-table"><thead><tr><th>#</th><th>Staff member</th><th>Account name</th><th>Account number</th><th class="num">Net pay (GH₵)</th></tr></thead><tbody>
+{% for r in l.rows %}<tr><td>{{ loop.index }}</td><td>{{ r.name }}</td><td>{{ r.account_name }}</td><td><code>{{ r.account_number }}</code></td><td class="num">{{ '{:,.2f}'.format(r.net) }}</td></tr>{% endfor %}
+<tr class="st-total"><td colspan="4"><b>Total</b></td><td class="num"><b>{{ '{:,.2f}'.format(l.total) }}</b></td></tr></tbody></table></div>
+<p>Thank you.</p><div class="receipt-sign"><div><span>Head of school</span><b>________________________</b></div><div><span>Proprietor / Accountant</span><b>________________________</b></div></div>
+</article>{% else %}<div class="panel"><p class="muted">No approved or paid payroll records with bank details for {{ month_label }}.</p></div>{% endfor %}
+{% endblock %}
