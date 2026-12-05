@@ -1645,7 +1645,7 @@ def audit_page():
 # intentionally marked as configuration-dependent and are not simulated.
 MODULES = {
  'staff': {'label':'Staff & HR','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Staff profiles, employment, qualifications, responsibilities and leave records. Payroll calculations require a separately configured payroll policy.','fields':[
-  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
+  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('subjects_taught','Subjects and classes taught','textarea',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
  'subjects': {'label':'Subjects & Teaching','roles':{'Administrator','Headteacher'},'description':'Subject catalogue and class allocation records.','fields':[
   ('subject_name','Subject name','text',True),('subject_code','Subject code','text',False),('class_name','Class','class',True),('teacher_name','Assigned teacher','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
  'attendance': {'label':'Student Attendance','roles':{'Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher'},'description':'Record attendance by date and class. Staff assigned to a class are restricted to that class.','fields':[
@@ -4414,6 +4414,64 @@ def school_census():
         return send_file(out, as_attachment=True, download_name=f"school-census-{data['year'].replace('/', '-')}.xlsx",
                          mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     return render_template('census.html', d=data, levels=CENSUS_LEVELS[:3])
+
+
+# -- fill Staff & HR from Subjects & Teaching ------------------------------------------------------------
+_TITLES = re.compile(r'^(mr|mrs|ms|miss|madam|mad|master|sir|dr|rev|pastor|prof|teacher)\.?\s+', re.I)
+
+def _person_key(name):
+    n = ' '.join(str(name or '').replace('.', '. ').split())
+    while _TITLES.match(n): n = _TITLES.sub('', n, count=1)
+    return n.casefold()
+
+def staff_from_subjects():
+    """What Subjects & Teaching says about each teacher, matched against Staff & HR and user accounts."""
+    teachers = {}
+    for r in _records('subjects'):
+        p = r['payload']; name = ' '.join(str(p.get('teacher_name') or '').split())
+        if not name: continue
+        t = teachers.setdefault(_person_key(name), {'name': name, 'subjects': {}, 'classes': set()})
+        t['subjects'].setdefault(p.get('subject_name', '').strip(), set()).add(p.get('class_name', ''))
+        t['classes'].add(p.get('class_name', ''))
+    staff = {_person_key(r['payload'].get('full_name')): r for r in _records('staff')}
+    users = {_person_key(u['full_name']): u for u in db().execute("SELECT full_name,role,assigned_class FROM users WHERE active=1 AND super_admin=0").fetchall()}
+    rank = lambda c: (class_rank(c) is None, class_rank(c) or 0, c)
+    out = []
+    for key, t in sorted(teachers.items(), key=lambda kv: kv[1]['name']):
+        classes = sorted((c for c in t['classes'] if c), key=rank)
+        taught = '; '.join(f"{s} ({', '.join(sorted((c for c in cs if c), key=rank))})" for s, cs in sorted(t['subjects'].items()) if s)
+        levels = sorted({census_level(c).split(' (')[0] for c in classes}, key=lambda x: ['Pre-school', 'Primary', 'JHS', 'Other'].index(x))
+        u = users.get(key)
+        position = u['role'] if u and u['role'] in TEACHER_ROLES else ('Subject Teacher' if len(classes) > 1 and all(census_level(c).startswith('JHS') for c in classes) else 'Teacher')
+        existing = staff.get(key)
+        out.append({'key': key, 'name': t['name'], 'classes': classes, 'taught': taught, 'department': ', '.join(levels), 'position': position,
+                    'existing': existing, 'action': 'update' if existing else 'add'})
+    return out
+
+@app.route('/modules/staff/from-subjects', methods=['GET', 'POST'])
+@roles_required('Administrator', 'Headteacher', 'Proprietor', 'Accountant')
+def staff_from_subjects_page():
+    rows = staff_from_subjects()
+    if request.method == 'POST':
+        if request.form.get('confirm') != 'yes': abort(400)
+        conn = db(); uid = current_user()['id']; added = updated = 0
+        for r in rows:
+            if r['existing']:
+                p = dict(r['existing']['payload']); changed = False
+                for k, v in (('subjects_taught', r['taught']), ('department', r['department']), ('staff_type', 'Teaching'), ('position', r['position'])):
+                    if k == 'subjects_taught' and v and p.get(k) != v: p[k] = v; changed = True     # always keep in step with the allocation
+                    elif not p.get(k) and v: p[k] = v; changed = True                                # never overwrite what HR typed
+                if changed:
+                    conn.execute('UPDATE school_records SET payload_json=?,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (json.dumps(p, ensure_ascii=False), uid, r['existing']['id'])); updated += 1
+            else:
+                p = {'full_name': r['name'], 'position': r['position'], 'department': r['department'], 'staff_type': 'Teaching', 'subjects_taught': r['taught'],
+                     'employment_status': 'Active'}
+                conn.execute("INSERT INTO school_records(module_key,title,payload_json,status,created_by,updated_by) VALUES('staff',?,?,?,?,?)",
+                             (r['name'], json.dumps(p, ensure_ascii=False), 'Active', uid, uid)); added += 1
+        conn.commit(); audit('create', 'staff', None, f'Filled Staff & HR from Subjects & Teaching: {added} added, {updated} updated')
+        flash(f'Staff & HR updated from Subjects & Teaching: {added} added, {updated} updated. Open each record to add phone, sex, qualifications and bank details.', 'success')
+        return redirect(url_for('module_list', key='staff'))
+    return render_template('staff_from_subjects.html', rows=rows)
 
 
 @app.errorhandler(404)
