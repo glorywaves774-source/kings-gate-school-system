@@ -1,0 +1,19 @@
+{% extends 'base.html' %}{% block title %}Statement · {{ s.first_name }} {{ s.last_name }} · Kings Gate International School{% endblock %}{% block page_heading %}Statement of account{% endblock %}{% block content %}
+<div class="receipt-actions"><a class="btn ghost" href="{{ url_for('portal') if current_user.role in ['Parent/Guardian','Student'] else url_for('student_detail', student_id=s.id) }}">← Back</a><button class="btn primary" data-print>Print statement</button></div>
+<article class="receipt-sheet statement-sheet">
+  <div class="receipt-head"><div class="receipt-crest">K</div><div><h2>KINGS GATE INTERNATIONAL SCHOOL</h2><p>Private Mail Bag, Saboba, Northern Region, Ghana</p><p>Tel: 0244 648 071 / 0544 154 300</p></div></div>
+  <div class="receipt-title"><h3>STATEMENT OF ACCOUNT</h3><span>{{ printed }}</span></div>
+  <div class="receipt-fields"><div><span>Pupil</span><b>{{ s.first_name }} {{ s.last_name }} ({{ s.admission_no }})</b></div><div><span>Class</span><b>{{ s.class_name or 'Not assigned' }}</b></div>
+    <div><span>Parent / guardian</span><b>{{ s.guardian_name or '—' }}</b></div><div><span>{{ 'Balance owed' if balance > 0.004 else ('Credit (paid ahead)' if balance < -0.004 else 'Balance') }}</span><b class="{{ 'owe' if balance > 0.004 else 'ok' }}">GH₵ {{ '{:,.2f}'.format(balance|abs) }}</b></div></div>
+  <div class="table-wrap"><table class="statement-table"><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Details</th><th class="num">Charged</th><th class="num">Paid / credited</th><th class="num">Balance</th></tr></thead><tbody>
+  {% for l in lines %}<tr class="st-{{ l.kind|lower|replace('-','') }}"><td>{{ l.date }}</td><td>{{ l.kind }}</td><td><code>{{ l.ref }}</code></td><td>{{ l.text }}</td><td class="num">{{ '{:,.2f}'.format(l.debit) if l.debit else '' }}</td><td class="num">{{ '{:,.2f}'.format(l.credit) if l.credit else '' }}</td><td class="num"><b>{{ '{:,.2f}'.format(l.balance) }}</b></td></tr>
+  {% else %}<tr><td colspan="7" class="empty">No bills or payments recorded yet.</td></tr>{% endfor %}
+  {% if lines %}<tr class="st-total"><td colspan="4"><b>Totals</b></td><td class="num"><b>{{ '{:,.2f}'.format(totals.debit) }}</b></td><td class="num"><b>{{ '{:,.2f}'.format(totals.credit) }}</b></td><td class="num"><b>{{ '{:,.2f}'.format(balance) }}</b></td></tr>{% endif %}
+  </tbody></table></div>
+  <p class="receipt-note">A negative balance is money paid ahead and is carried forward to the next bill. Please quote the pupil's admission number with every payment. All fees must be paid within thirty (30) days after re-opening.</p>
+</article>
+{% if open_invoices %}<div class="panel write-off-panel no-print"><h3>Write off part of a bill</h3><p class="muted">Use only when the school has agreed not to collect an amount (for example hardship approved by the Proprietor). The amount is taken off the bill, the reason is kept on the statement and in the audit log.</p>
+{% for i in open_invoices %}<form method="post" action="{{ url_for('invoice_write_off', invoice_no=i.invoice_no) }}" class="write-off-form"><input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<span><code>{{ i.invoice_no }}</code> {{ i.description }} · still owed <b>GH₵ {{ '{:,.2f}'.format(i.balance) }}</b></span>
+<label>Amount<input name="amount" type="number" step="0.01" min="0.01" max="{{ i.balance }}" required></label><label>Reason<input name="reason" minlength="5" required placeholder="e.g. Hardship, approved by Proprietor"></label><button class="btn secondary">Write off</button></form>{% endfor %}</div>{% endif %}
+{% endblock %}

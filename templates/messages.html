@@ -1,0 +1,12 @@
+{% extends 'base.html' %}{% block title %}Messages · Kings Gate International School{% endblock %}{% block page_heading %}{{ 'Messages with the school' if portal else 'Parent messages' }}{% endblock %}{% block content %}
+<section class="panel"><div class="panel-head"><div><h3>New message</h3><p class="muted">{{ 'Write to your child’s class teacher and the school office.' if portal else 'Write to the parent of a pupil. Parents read and reply in their portal.' }}</p></div></div>
+<form method="post" class="stack msg-form"><input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<label>{{ 'Child' if portal else 'Pupil' }}<select name="student_id" required>{% if not portal %}<option value="">Choose a pupil</option>{% endif %}{% for c in choices %}<option value="{{ c.id }}" {{ 'selected' if preselect == c.id|string }}>{{ c.first_name }} {{ c.last_name }} · {{ c.class_name or 'No class' }}</option>{% endfor %}</select></label>
+<label>Subject<input name="subject" maxlength="150" required placeholder="e.g. Homework, absence, fees"></label>
+<label>Message<textarea name="body" rows="4" maxlength="4000" required></textarea></label><button class="btn primary">Send message</button></form></section>
+<section class="panel table-panel"><div class="panel-head"><div><h3>Conversations</h3></div><div class="seg-links"><a class="{{ 'active' if show != 'unread' }}" href="{{ url_for('messages_inbox') }}">All</a><a class="{{ 'active' if show == 'unread' }}" href="{{ url_for('messages_inbox', show='unread') }}">Unread</a></div></div>
+<ul class="conv-list">{% for r in rows %}<li class="{{ 'unread' if r.unread }}"><a href="{{ url_for('conversation_view', conversation_id=r.id) }}">
+<b>{{ r.subject }}</b>{% if r.unread %} <span class="badge-count">{{ r.unread }}</span>{% endif %}
+<span class="muted">{{ r.first_name }} {{ r.last_name }} · {{ r.class_name or '' }}{% if not portal %} · {{ r.parent_name }}{% endif %} · {{ r.last_at[:16] }}</span>
+<span class="conv-snippet">{{ (r.last_body or '')[:140] }}</span></a></li>{% else %}<li class="muted">No messages yet.</li>{% endfor %}</ul></section>
+{% endblock %}

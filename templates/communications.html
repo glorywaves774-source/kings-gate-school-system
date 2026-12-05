@@ -1,4 +1,5 @@
 {% extends 'base.html' %}{% block title %}Send messages · Kings Gate International School{% endblock %}{% block page_heading %}Send messages{% endblock %}{% block content %}
+<div class="comms-links"><a class="btn secondary" href="{{ url_for('automatic_messages') }}">Automatic fee reminders</a></div>
 {% if not sms_ready and not email_ready %}<div class="alert warning">Neither SMS nor email is switched on yet. An administrator can see what is missing under Integrations.</div>{% endif %}
 <form method="post" class="panel form-panel narrow"><input type="hidden" name="_csrf" value="{{ csrf_token }}">
 <div class="form-grid">

@@ -99,6 +99,7 @@ def status():
     momo_missing = [n for n, v in (('MOMO_PROVIDER=paystack', _env('MOMO_PROVIDER').lower() == 'paystack'), ('PAYSTACK_SECRET_KEY', _env('PAYSTACK_SECRET_KEY'))) if not v]
     return {'sms': {'ready': not sms_missing, 'missing': sms_missing, 'provider': 'Arkesel', 'sender': _env('SMS_SENDER_ID')},
             'email': {'ready': not mail_missing, 'missing': mail_missing, 'provider': 'SMTP', 'host': _env('SMTP_HOST'), 'from': _env('SMTP_FROM') or _env('SMTP_USER')},
+            'whatsapp': {'ready': whatsapp_ready(), 'missing': [n for n in ('WHATSAPP_TOKEN', 'WHATSAPP_PHONE_ID', 'WHATSAPP_TEMPLATE') if not _env(n)], 'provider': 'WhatsApp Business (Meta Cloud API)'},
             'momo': {'ready': not momo_missing, 'missing': momo_missing, 'provider': 'Paystack', 'fallback_email': bool(_env('MOMO_FALLBACK_EMAIL'))}}
 
 
@@ -127,6 +128,42 @@ def send_sms(pairs):
             for i, number in chunk:
                 results[i] = {'recipient': number, 'ok': ok, 'ref': refs.get(number, ''), 'error': error or ('' if ok else 'Not sent')}
     return results
+
+
+# ----------------------------------------------------------------------------- WhatsApp (Meta Cloud API)
+# Messages sent by the school (not replies) must use a template approved in WhatsApp Manager, and parents must have
+# agreed to receive them. Set WHATSAPP_TOKEN, WHATSAPP_PHONE_ID and WHATSAPP_TEMPLATE (a template whose body is a
+# single variable {{1}}), optionally WHATSAPP_TEMPLATE_LANG (default en) and WHATSAPP_API_VERSION (default v23.0).
+def whatsapp_ready():
+    return bool(_env('WHATSAPP_TOKEN') and _env('WHATSAPP_PHONE_ID') and _env('WHATSAPP_TEMPLATE'))
+
+
+def send_whatsapp(pairs):
+    """pairs: list of (msisdn, message). Returns [{recipient, ok, ref, error}] in the same order."""
+    if not whatsapp_ready(): raise NotConfigured('WhatsApp is not switched on. Add the WhatsApp Business settings first.')
+    url = f"https://graph.facebook.com/{_env('WHATSAPP_API_VERSION') or 'v23.0'}/{_env('WHATSAPP_PHONE_ID')}/messages"
+    headers = {'Authorization': 'Bearer ' + _env('WHATSAPP_TOKEN')}
+    out = []
+    for number, message in pairs:
+        text = ' '.join(str(message).split())[:1000]          # template variables may not contain line breaks
+        body = {'messaging_product': 'whatsapp', 'recipient_type': 'individual', 'to': number, 'type': 'template',
+                'template': {'name': _env('WHATSAPP_TEMPLATE'), 'language': {'code': _env('WHATSAPP_TEMPLATE_LANG') or 'en'},
+                             'components': [{'type': 'body', 'parameters': [{'type': 'text', 'text': text}]}]}}
+        try:
+            code, data = http_request('POST', url, headers, body)
+            msgs = data.get('messages') if isinstance(data, dict) else None
+            ok = code == 200 and bool(msgs)
+            err = '' if ok else (str((data.get('error') or {}).get('message', ''))[:200] if isinstance(data, dict) else f'WhatsApp answered {code}')
+            out.append({'recipient': number, 'ok': ok, 'ref': (msgs[0].get('id', '') if ok else ''), 'error': err or ('' if ok else 'Not sent')})
+        except IntegrationError as exc:
+            out.append({'recipient': number, 'ok': False, 'ref': '', 'error': str(exc)})
+    return out
+
+
+def whatsapp_link(msisdn, message):
+    """A click-to-chat link that opens WhatsApp on the user's own phone with the message typed in (no account needed)."""
+    from urllib.parse import quote
+    return f'https://wa.me/{msisdn}?text={quote(str(message))}' if msisdn else ''
 
 
 # ----------------------------------------------------------------------------- email (SMTP)

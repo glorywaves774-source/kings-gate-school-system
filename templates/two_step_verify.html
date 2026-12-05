@@ -1,0 +1,7 @@
+{% extends 'base.html' %}{% block title %}Two-step sign-in · Kings Gate International School{% endblock %}{% block content %}
+<div class="login-wrap twostep-wrap"><div class="login-side">
+  <div class="login-card"><div class="eyebrow">TWO-STEP SIGN-IN</div><h2>Enter your code</h2>
+  <p class="muted">Open your authenticator app (Google Authenticator, Microsoft Authenticator or similar) and type the 6-digit code for Kings Gate School.</p>
+  <form method="post" class="stack"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required autofocus></label><button class="btn primary full">Continue <span>→</span></button></form>
+  <div class="login-help">Lost your phone? Type one of your recovery codes (like <code>ABCD-EF23</code>) instead, or ask the administrator to remove two-step sign-in from your account. <a class="text-link" href="{{ url_for('login') }}">Start again</a></div></div>
+</div></div>{% endblock %}

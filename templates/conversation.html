@@ -1,0 +1,7 @@
+{% extends 'base.html' %}{% block title %}{{ c.subject }} · Messages{% endblock %}{% block page_heading %}{{ c.subject }}{% endblock %}{% block content %}
+<div class="receipt-actions"><a class="btn ghost" href="{{ url_for('messages_inbox') }}">← All messages</a><span class="muted">About {{ c.first_name }} {{ c.last_name }} ({{ c.class_name or 'no class' }}){% if not portal %} · Parent: {{ c.parent_name }}{% endif %}</span></div>
+<section class="panel"><div class="chat">{% for m in items %}<div class="bubble {{ 'mine' if m.mine else 'theirs' }}"><div class="bubble-head"><b>{{ 'You' if m.mine else m.name }}</b>{% if not m.mine and m.role and m.role not in ['Parent/Guardian','Student'] %} <small>{{ 'School' if m.name == 'School office' else m.role }}</small>{% endif %}<small>{{ m.at[:16] }}</small></div><p>{{ m.body }}</p></div>{% endfor %}</div>
+<form method="post" class="stack msg-form"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><label>Reply<textarea name="body" rows="3" maxlength="4000" required></textarea></label>
+{% if not portal %}<label class="check"><input type="checkbox" name="alert" value="1" {{ 'disabled' if not c.guardian_phone }}> Also send the parent a short text that a reply is waiting{% if not c.guardian_phone %} (no guardian phone on record){% endif %}</label>
+<label class="inline">Send by<select name="channel"><option value="sms">SMS</option><option value="whatsapp">WhatsApp (falls back to SMS)</option></select></label>{% endif %}
+<button class="btn primary">Send reply</button></form></section>{% endblock %}
