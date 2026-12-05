@@ -17,6 +17,15 @@
   <a class="stat-card tile t-slate" href="{{ url_for('students', status='Active', residence='Boarding') }}"><span class="stat-icon">⌂</span><span class="stat-label">Boarding students</span><strong>{{ residence.Boarding }}</strong><small>{{ '%.0f'|format(residence.Boarding / active * 100) if active else 0 }}% of active</small>{{ breakdown(res_split.Boarding) }}</a>
 </div>
 {% if residence.none %}<p class="muted small residence-note">{{ residence.none }} active pupil{{ '' if residence.none == 1 else 's' }} {{ 'has' if residence.none == 1 else 'have' }} no day or boarding status yet.{% if current_user.role in ['Administrator','Headteacher','Admissions Officer'] %} <a class="text-link" href="{{ url_for('students_residence') }}">Set day / boarding status</a>{% else %} <a class="text-link" href="{{ url_for('students', status='Active', residence='none') }}">View them</a>{% endif %}</p>{% endif %}
+
+{% if staff_counts %}{% set sc = staff_counts %}<div class="stat-grid staff-grid">
+  <a class="stat-card tile t-teal" href="{{ url_for('module_list', key='staff') }}"><span class="stat-icon">👥</span><span class="stat-label">Staff</span><strong>{{ sc.total.all }}</strong><small>{% if sc.on_leave %}{{ sc.on_leave }} on leave{% else %}Current staff{% endif %}</small></a>
+  <a class="stat-card tile t-blue" href="{{ url_for('module_list', key='staff') }}"><span class="stat-icon">♂</span><span class="stat-label">Male staff</span><strong>{{ sc.total.male }}</strong><small>{{ sc.teaching.male }} teaching · {{ sc.non_teaching.male }} non-teaching</small></a>
+  <a class="stat-card tile t-pink" href="{{ url_for('module_list', key='staff') }}"><span class="stat-icon">♀</span><span class="stat-label">Female staff</span><strong>{{ sc.total.female }}</strong><small>{{ sc.teaching.female }} teaching · {{ sc.non_teaching.female }} non-teaching</small></a>
+  <a class="stat-card tile t-green" href="{{ url_for('module_list', key='staff') }}"><span class="stat-icon">✎</span><span class="stat-label">Teaching staff</span><strong>{{ sc.teaching.all }}</strong><small>{{ sc.teaching.male }} male · {{ sc.teaching.female }} female</small></a>
+  <a class="stat-card tile t-gold" href="{{ url_for('module_list', key='staff') }}"><span class="stat-icon">⚙</span><span class="stat-label">Non-teaching staff</span><strong>{{ sc.non_teaching.all }}</strong><small>{{ sc.non_teaching.male }} male · {{ sc.non_teaching.female }} female</small></a>
+</div>
+{% if sc.no_sex or sc.no_type %}<p class="muted small residence-note">{% if sc.no_sex %}{{ sc.no_sex }} staff record{{ '' if sc.no_sex == 1 else 's' }} without sex{% endif %}{% if sc.no_sex and sc.no_type %} and {% endif %}{% if sc.no_type %}{{ sc.no_type }} without staff type{% endif %} — add {{ 'it' if (sc.no_sex + sc.no_type) == 1 else 'them' }} in <a class="text-link" href="{{ url_for('module_list', key='staff') }}">Staff &amp; HR</a> so the numbers are complete.</p>{% endif %}{% endif %}
 <div class="stat-grid" style="grid-template-columns:repeat({{ 3 if show_fees else 1 }},minmax(0,1fr))">
   <div class="stat-card tile t-teal">
 <span class="stat-icon green">✓</span>

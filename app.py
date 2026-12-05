@@ -502,6 +502,19 @@ def csrf_guard():
 def csrf_context():
     return {'csrf_token': session.get('csrf','')}
 
+def is_teaching_staff(p):
+    """Teaching staff: marked 'Teaching', or (when not marked) a position that mentions teaching."""
+    return p.get('staff_type') == 'Teaching' or (not p.get('staff_type') and 'teach' in (p.get('position') or '').lower())
+
+def staff_summary():
+    """Current staff (everyone not separated) by sex and by teaching or non-teaching."""
+    staff = [r['payload'] for r in _records('staff') if r['payload'].get('employment_status', 'Active') != 'Separated']
+    def split(rows): return {'all': len(rows), 'male': sum(p.get('gender') == 'Male' for p in rows), 'female': sum(p.get('gender') == 'Female' for p in rows)}
+    teaching = [p for p in staff if is_teaching_staff(p)]; other = [p for p in staff if not is_teaching_staff(p)]
+    return {'total': split(staff), 'teaching': split(teaching), 'non_teaching': split(other),
+            'on_leave': sum(p.get('employment_status') == 'On leave' for p in staff),
+            'no_sex': sum(p.get('gender') not in ('Male', 'Female') for p in staff), 'no_type': sum(not p.get('staff_type') for p in staff)}
+
 @app.route('/dashboard')
 @roles_required(*sorted(DASHBOARD_ROLES))
 def dashboard():
@@ -573,7 +586,8 @@ def dashboard():
     show_fees = user['role'] in {'Administrator', 'Proprietor', 'Accountant', 'Headteacher'}
     fees_month, arrears = _fee_tile_figures() if show_fees else (None, None)
     recent = conn.execute('SELECT s.*, c.name class_name ' + base + ' ORDER BY s.created_at DESC, s.id DESC LIMIT 8', scope_args).fetchall()
-    return render_template('dashboard.html', total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
+    staff_counts = staff_summary() if user['role'] in MODULES['staff']['roles'] else None
+    return render_template('dashboard.html', staff_counts=staff_counts, total=total, active=active, transferred=transferred, withdrawn=withdrawn, graduated=graduated,
                            genders=genders, residence=residence, res_split=res_split, class_rows=class_rows, month_rows=month_rows, recent=recent, new_this_month=new_this_month,
                            class_count=len([r for r in class_rows if r['id']]), unassigned=unassigned,
                            attendance_today=attendance_today, present_today=present_today, fees_month=fees_month, show_fees=show_fees, arrears=arrears)
