@@ -18,10 +18,10 @@ def test_validation_rules():
         assert ok == ('030123405626', None)
         assert 'Basic 9' in A.clean_waec_index('030123405626', 'Basic 8', 'Active')[1]
         assert A.clean_waec_index('030123405626', 'Basic 8', 'Graduated')[1] is None         # past candidates
-        assert '12 digits' in A.clean_waec_index('12345', 'Basic 9', 'Active')[1]
-        assert '12 digits' in A.clean_waec_index('03012340562A', 'Basic 9', 'Active')[1]
+        assert '10 digits' in A.clean_waec_index('12345', 'Basic 9', 'Active')[1]
+        assert '10 digits' in A.clean_waec_index('03012340562A', 'Basic 9', 'Active')[1]
         assert 'examination year' in A.clean_waec_index('030123405699', 'Basic 9', 'Active')[1]
-        assert A.clean_waec_index('0301234056', 'Basic 9', 'Active')[1] is None              # older 10-digit numbers
+        assert A.clean_waec_index('0411001007', 'Basic 9', 'Active') == ('0411001007', None)   # current 10-digit format
 
 
 def test_bulk_entry_search_and_card():

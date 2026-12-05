@@ -370,3 +370,14 @@ th,td{padding-left:12px;padding-right:12px}
 @media print{.kg-ready{display:none!important}}
 .kg-sync{cursor:pointer}
 .bece-input{font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.5px;min-width:15ch}
+.bece-year{display:flex;align-items:center;gap:8px;font-size:14px;margin-bottom:6px}.bece-year input{width:7em}
+/* BECE results */
+.bece-import{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end}.bece-import>div{flex:1 1 320px}.bece-import h3{margin:0 0 4px}
+.bece-grid th,.bece-grid td{text-align:center;white-space:nowrap}.bece-grid th:first-child,.bece-grid td:first-child{text-align:left}
+.bece-grid .core{background:#f6f0fa}
+.grade-in{width:3.2em;text-align:center;font-weight:700;padding:6px 4px}
+.grade-chip{display:inline-block;min-width:2em;padding:3px 6px;border-radius:7px;font-weight:700;background:#f1edf4}
+.g1,.g2,.g3{color:#0f5e38}.g7,.g8,.g9{color:#8a1c2e}.gP{color:#7a5a00}
+.agg{font-size:16px}
+.bece-import{padding:18px 22px}
+@media(min-width:761px){.kg-ready{top:auto;bottom:16px}}

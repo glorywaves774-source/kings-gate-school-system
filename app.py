@@ -70,14 +70,14 @@ def _class_name_of(class_id):
 
 def clean_waec_index(value, class_name, status, student_id=None, conn=None, existing=None, check_clash=True):
     """Validate a BECE index number. Returns (index or None, error or None).
-    WAEC numbers have 12 digits since 2019 (7 school + 3 candidate + 2 exam year); older ones have 10."""
+    WAEC's current BECE index numbers have 10 digits (7-digit school number + 3-digit candidate number); 12 are accepted too."""
     v=re.sub(r'[\s-]','',value or '')
     if not v: return None,None
     if v==(existing or '') : return v,None             # a number already on record stays, wherever the pupil moves
     if not is_bece_class(class_name) and status!='Graduated':
         return None,'A BECE index number can only be recorded for Basic 9 pupils (or pupils who have graduated).'
     if not v.isdigit() or len(v) not in (10,12):
-        return None,'A BECE index number must be 12 digits (10 digits for candidates before 2019).'
+        return None,'A BECE index number must be 10 digits (the 7-digit school number and the 3-digit candidate number).'
     if len(v)==12 and not (0 <= int(v[-2:]) <= (date.today().year+1)%100):
         return None,'The last two digits of the BECE index number must be the examination year.'
     clash=check_clash and (conn or db()).execute('SELECT admission_no FROM students WHERE waec_index=? AND id<>?',(v,student_id or 0)).fetchone()
@@ -235,6 +235,9 @@ def init_db():
       action TEXT NOT NULL, entity TEXT, entity_id INTEGER, details TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS bece_results (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      exam_year INTEGER NOT NULL, subject TEXT NOT NULL, grade INTEGER NOT NULL CHECK(grade BETWEEN 0 AND 9), updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(student_id, exam_year, subject));
     CREATE TABLE IF NOT EXISTS offline_sync (id TEXT PRIMARY KEY, user_id INTEGER, path TEXT, status TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS school_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -268,6 +271,8 @@ def init_db():
         conn.execute('ALTER TABLE students ADD COLUMN residence TEXT')
     if 'waec_index' not in student_cols:  # WAEC BECE index number, for Basic 9 candidates
         conn.execute('ALTER TABLE students ADD COLUMN waec_index TEXT')
+    if 'bece_year' not in student_cols:   # the BECE sitting (year) the pupil is a candidate for
+        conn.execute('ALTER TABLE students ADD COLUMN bece_year INTEGER')
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_waec_index ON students(waec_index) WHERE waec_index IS NOT NULL AND waec_index<>''")
     user_cols={r[1] for r in conn.execute('PRAGMA table_info(users)').fetchall()}
     if 'must_change_password' not in user_cols:
@@ -702,7 +707,7 @@ def students_bece_index():
     conn=db()
     bece=[c for c in conn.execute('SELECT id,name FROM classes WHERE active=1 ORDER BY id').fetchall() if is_bece_class(c['name'])]
     ids=[c['id'] for c in bece]
-    rows=conn.execute(f"SELECT s.id,s.admission_no,s.first_name,s.last_name,s.waec_index,s.status,c.name class_name FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND s.class_id IN {_in(ids) if ids else '(NULL)'} ORDER BY s.last_name,s.first_name",ids).fetchall()
+    rows=conn.execute(f"SELECT s.id,s.admission_no,s.first_name,s.last_name,s.waec_index,s.bece_year,s.status,c.name class_name FROM students s JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND s.class_id IN {_in(ids) if ids else '(NULL)'} ORDER BY s.last_name,s.first_name",ids).fetchall()
     if request.method=='POST':
         errors=[]; changes=[]; seen={}
         form_ids=[r['id'] for r in rows]
@@ -720,12 +725,16 @@ def students_bece_index():
         if errors:
             for e in errors[:10]: flash(e,'error')
             flash('Nothing was saved. Correct the numbers above and save again.','error')
-            return render_template('students_bece.html',rows=rows,bece=bece,typed=request.form)
+            return render_template('students_bece.html',rows=rows,bece=bece,typed=request.form,exam_year=request.form.get('bece_year') or current_bece_year())
         conn.executemany('UPDATE students SET waec_index=NULL WHERE id=?',[(i,) for _,i in changes])   # clear first so swapped numbers do not clash
         conn.executemany('UPDATE students SET waec_index=? WHERE id=?',[c for c in changes if c[0]])
+        y=request.form.get('bece_year','')
+        if y.isdigit() and 2000<=int(y)<=2100:
+            conn.executemany('UPDATE students SET bece_year=? WHERE id=?',[(int(y),r['id']) for r in rows])
         conn.commit(); audit('update','student',None,f'BECE index numbers updated for {len(changes)} pupil(s)')
         flash(f'Saved. {len(changes)} pupil{"" if len(changes)==1 else "s"} updated.','success'); return redirect(url_for('students_bece_index'))
-    return render_template('students_bece.html',rows=rows,bece=bece,typed=None)
+    years=[r['bece_year'] for r in rows if r['bece_year']]
+    return render_template('students_bece.html',rows=rows,bece=bece,typed=None,exam_year=max(set(years),key=years.count) if years else current_bece_year())
 
 @app.route('/students/day-boarding', methods=['GET','POST'])
 @roles_required(*sorted(MANAGE_ROLES))
@@ -759,7 +768,7 @@ def student_detail(student_id):
     if _sc is not None and s['class_name'] not in _sc: abort(403)
     fees=conn.execute('SELECT * FROM fees WHERE student_id=? ORDER BY payment_date DESC,id DESC',(student_id,)).fetchall()
     history=conn.execute('SELECT * FROM enrolment_history WHERE student_id=? ORDER BY changed_at DESC',(student_id,)).fetchall()
-    return render_template('student_detail.html', student=s, fees=fees, history=history, can_manage=u['role'] in MANAGE_ROLES, can_finance=u['role'] in FINANCE_ROLES)
+    return render_template('student_detail.html',bece=student_bece(student_id),bece_portal=WAEC_PORTAL,bece_words=BECE_WORDS,bece_subjects=BECE_SUBJECTS, student=s, fees=fees, history=history, can_manage=u['role'] in MANAGE_ROLES, can_finance=u['role'] in FINANCE_ROLES)
 
 @app.route('/students/<int:student_id>/edit', methods=['GET','POST'])
 @roles_required(*MANAGE_ROLES)
@@ -2361,6 +2370,249 @@ def computer_lab():
     for r in this_month: by_class[r['payload'].get('class_name','')]=by_class.get(r['payload'].get('class_name',''),0)+1
     return render_template('computer_lab.html',counts=counts,conditions=conditions,total=len(devices),in_use=in_use,attention=attention,
                            recent=sessions[:8],sessions_month=len(this_month),pupils_month=pupils,by_class=sorted(by_class.items()),month_label=date.today().strftime('%B %Y'))
+
+# -- BECE results (WAEC) -------------------------------------------------------------------------------------
+# Grades run 1 (highest) to 9 (lowest); 'P' on a WAEC slip means pending. Aggregate = the four core subjects plus the
+# best two of the others (the rule the CSSPS placement team uses).
+WAEC_PORTAL = 'https://eresults.waecgh.org/'
+BECE_CORE = ['English Language', 'Mathematics', 'Integrated Science', 'Social Studies']
+BECE_OTHERS = ['Religious and Moral Education', 'Computing', 'Career Technology', 'Creative Arts and Design', 'Ghanaian Language', 'French']
+BECE_SUBJECTS = BECE_CORE + BECE_OTHERS
+BECE_SHORT = {'English Language': 'English', 'Mathematics': 'Maths', 'Integrated Science': 'Science', 'Social Studies': 'Social St.',
+              'Religious and Moral Education': 'RME', 'Computing': 'Computing', 'Career Technology': 'Career Tech.',
+              'Creative Arts and Design': 'C.A. & Design', 'Ghanaian Language': 'Gh. Lang.', 'French': 'French'}
+BECE_WORDS = {1: 'Highest', 2: 'Higher', 3: 'High', 4: 'High average', 5: 'Average', 6: 'Low average', 7: 'Low', 8: 'Lower', 9: 'Lowest'}
+BECE_PASS_AGGREGATE = int(os.environ.get('BECE_PASS_AGGREGATE', '36'))   # typical SHS placement line; lower is better
+_GH_LANGS = ('asantetwi', 'akuapemtwi', 'twi', 'fante', 'fanti', 'ewe', 'ga', 'dangme', 'gadangme', 'nzema', 'dagbani', 'dagaare', 'dagaarewaale',
+             'gonja', 'kasem', 'gurune', 'gurene', 'buli', 'sissala', 'likpakpaanl', 'likpakpaln', 'konkomba', 'mampruli', 'ghanaianlanguage',
+             'ghanaianlanguageandculture', 'ghanaianlang')
+BECE_ALIASES = {
+    'english': 'English Language', 'englishlanguage': 'English Language', 'englishlang': 'English Language',
+    'maths': 'Mathematics', 'math': 'Mathematics', 'mathematics': 'Mathematics',
+    'science': 'Integrated Science', 'integratedscience': 'Integrated Science', 'intscience': 'Integrated Science',
+    'socialstudies': 'Social Studies', 'socialstud': 'Social Studies', 'social': 'Social Studies',
+    'rme': 'Religious and Moral Education', 'religiousandmoraleducation': 'Religious and Moral Education', 'relmoraleduc': 'Religious and Moral Education',
+    'religiousmoraleducation': 'Religious and Moral Education',
+    'computing': 'Computing', 'ict': 'Computing', 'infocommtech': 'Computing', 'informationcommunicationtechnology': 'Computing',
+    'informationandcommunicationtechnology': 'Computing', 'info': 'Computing',
+    'careertechnology': 'Career Technology', 'careertech': 'Career Technology', 'bdt': 'Career Technology', 'bdtpretech': 'Career Technology',
+    'bdthomeecons': 'Career Technology', 'basicdesignandtechnology': 'Career Technology', 'pretechnicalskills': 'Career Technology',
+    'creativeartsanddesign': 'Creative Arts and Design', 'creativeartdesign': 'Creative Arts and Design', 'creativearts': 'Creative Arts and Design',
+    'cadesign': 'Creative Arts and Design', 'cad': 'Creative Arts and Design', 'creativeartsdesign': 'Creative Arts and Design',
+    'french': 'French'}
+BECE_ALIASES.update({k: 'Ghanaian Language' for k in _GH_LANGS})
+
+def bece_key(name):
+    return re.sub(r'[^a-z]', '', str(name or '').lower())
+
+def bece_aggregate(grades):
+    """grades: {subject: grade}. Returns the aggregate, or None while a core subject or the two best others are missing."""
+    if any(c not in grades for c in BECE_CORE): return None
+    others = sorted(g for sub, g in grades.items() if sub not in BECE_CORE)
+    if len(others) < 2: return None
+    return sum(grades[c] for c in BECE_CORE) + others[0] + others[1]
+
+def current_bece_year(today=None):
+    """The BECE sitting for the pupils now in Basic 9: written mid-year, so from September it is next year's."""
+    today = today or date.today()
+    return today.year + 1 if today.month >= 9 else today.year
+
+def _bece_candidates(year):
+    """Candidates for one sitting: pupils whose exam year is set to it, pupils with results for it, and (for the
+    current sitting) active Basic 9 pupils with no exam year yet."""
+    conn = db()
+    current = year == current_bece_year()
+    rows = conn.execute("""SELECT DISTINCT s.id,s.admission_no,s.first_name,s.last_name,s.waec_index,s.bece_year,s.status,c.name class_name
+        FROM students s LEFT JOIN classes c ON c.id=s.class_id
+        WHERE s.bece_year=? OR s.id IN (SELECT student_id FROM bece_results WHERE exam_year=?)
+           OR (? AND s.status='Active' AND lower(c.name) IN ('basic 9','jhs 3','j.h.s 3') AND s.bece_year IS NULL)
+        ORDER BY s.last_name,s.first_name""", (year, year, 1 if current else 0)).fetchall()
+    grades, pending = {}, {}
+    for r in conn.execute('SELECT student_id,subject,grade FROM bece_results WHERE exam_year=?', (year,)):
+        if r['grade'] == 0: pending.setdefault(r['student_id'], []).append(r['subject'])
+        else: grades.setdefault(r['student_id'], {})[r['subject']] = r['grade']
+    return [dict(r, grades=grades.get(r['id'], {}), pending=pending.get(r['id'], []), aggregate=bece_aggregate(grades.get(r['id'], {}))) for r in rows]
+
+def _bece_years():
+    ys = {r[0] for r in db().execute('SELECT DISTINCT exam_year FROM bece_results')} | {r[0] for r in db().execute('SELECT DISTINCT bece_year FROM students WHERE bece_year IS NOT NULL')}
+    ys.add(current_bece_year())
+    return sorted((y for y in ys if y), reverse=True)
+
+def _bece_selected_year():
+    y = request.values.get('year', '')
+    if y.isdigit() and 2000 <= int(y) <= 2100: return int(y)
+    latest = db().execute('SELECT MAX(exam_year) FROM bece_results').fetchone()[0]
+    return latest or current_bece_year()
+
+BECE_EDIT_ROLES = ('Administrator', 'Headteacher')
+BECE_VIEW_ROLES = ('Administrator', 'Proprietor', 'Accountant', 'Headteacher', 'Admissions Officer', 'Class Teacher', 'Subject Teacher', 'Teacher')
+
+def _bece_view_allowed():
+    sc = class_scope(current_user())
+    if sc is not None and not any(is_bece_class(n) for n in sc): abort(403)   # teachers: only those teaching Basic 9
+
+def _parse_bece_grade(value):
+    """'1'..'9' -> int, 'P' (pending) -> 0, blank/absent -> None, anything else -> ValueError."""
+    v = str(value or '').strip().upper()
+    if v.endswith('.0'): v = v[:-2]
+    if v in ('', '-', 'X', 'ABS', 'ABSENT', 'NIL'): return None
+    if v in ('P', 'PENDING'): return 0
+    if v.isdigit() and 1 <= int(v) <= 9: return int(v)
+    raise ValueError(v)
+
+def _save_bece_grades(conn, student_id, year, grades):
+    for sub in BECE_SUBJECTS:
+        g = grades.get(sub)
+        if g is None: conn.execute('DELETE FROM bece_results WHERE student_id=? AND exam_year=? AND subject=?', (student_id, year, sub))
+        else: conn.execute('INSERT INTO bece_results(student_id,exam_year,subject,grade) VALUES(?,?,?,?) '
+                           'ON CONFLICT(student_id,exam_year,subject) DO UPDATE SET grade=excluded.grade, updated_at=CURRENT_TIMESTAMP', (student_id, year, sub, g))
+    conn.execute('UPDATE students SET bece_year=? WHERE id=? AND bece_year IS NULL', (year, student_id))
+
+def _bece_render(year, cands, typed=None):
+    return render_template('bece_results.html', year=year, years=_bece_years(), cands=cands, subjects=BECE_SUBJECTS, core=BECE_CORE, short=BECE_SHORT,
+                           can_edit=current_user()['role'] in BECE_EDIT_ROLES, typed=typed, portal=WAEC_PORTAL, words=BECE_WORDS)
+
+@app.route('/bece', methods=['GET', 'POST'])
+@roles_required(*BECE_VIEW_ROLES)
+def bece_results():
+    """Enter BECE grades for one sitting, one row per candidate."""
+    _bece_view_allowed()
+    year = _bece_selected_year(); cands = _bece_candidates(year)
+    if request.method == 'POST':
+        if current_user()['role'] not in BECE_EDIT_ROLES: abort(403)
+        conn = db(); errors = []; changed = 0
+        for c in cands:
+            if f'row_{c["id"]}' not in request.form: continue
+            new = {}
+            for i, sub in enumerate(BECE_SUBJECTS):
+                try: g = _parse_bece_grade(request.form.get(f'g_{c["id"]}_{i}'))
+                except ValueError as bad: errors.append(f"{c['first_name']} {c['last_name']}, {sub}: '{bad}' is not a grade (1 to 9, or P for pending)."); continue
+                if g is not None: new[sub] = g
+            old = dict(c['grades']); old.update({p: 0 for p in c['pending']})
+            if new != old: changed += 1; _save_bece_grades(conn, c['id'], year, new)
+        if errors:
+            conn.rollback()
+            for e in errors[:10]: flash(e, 'error')
+            flash('Nothing was saved. Correct the grades above and save again.', 'error')
+            return _bece_render(year, cands, request.form)
+        conn.commit(); audit('update', 'bece_results', None, f'BECE {year}: grades updated for {changed} candidate(s)')
+        flash(f'Saved. {changed} candidate{"" if changed == 1 else "s"} updated.', 'success')
+        return redirect(url_for('bece_results', year=year))
+    return _bece_render(year, cands)
+
+@app.route('/bece/template.xlsx')
+@roles_required(*BECE_EDIT_ROLES)
+def bece_template():
+    from openpyxl import Workbook
+    year = _bece_selected_year()
+    wb = Workbook(); ws = wb.active; ws.title = f'BECE {year}'
+    ws.append(['Index Number', 'Candidate Name'] + BECE_SUBJECTS)
+    for c in _bece_candidates(year):
+        grades = dict(c['grades']); grades.update({p: 'P' for p in c['pending']})
+        ws.append([c['waec_index'] or '', f"{c['last_name'].upper()} {c['first_name'].upper()}"] + [grades.get(s) for s in BECE_SUBJECTS])
+    for row in ws.iter_rows(min_row=2, max_col=1):
+        for cell in row: cell.number_format = '@'                      # keep the leading zero of index numbers
+    ws.freeze_panes = 'C2'
+    for col in ws.columns: ws.column_dimensions[col[0].column_letter].width = max(12, min(32, len(str(col[0].value)) + 2))
+    out = io.BytesIO(); wb.save(out); out.seek(0)
+    return send_file(out, as_attachment=True, download_name=f'kings_gate_bece_{year}_results.xlsx', mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+@app.route('/bece/import', methods=['POST'])
+@roles_required(*BECE_EDIT_ROLES)
+def bece_import():
+    """Import a results sheet: an 'Index Number' column and one column per subject (WAEC's short names are understood),
+    grades 1-9 or P for pending. Nothing is saved if any row is wrong."""
+    year = _bece_selected_year(); f = request.files.get('file')
+    back = redirect(url_for('bece_results', year=year))
+    if not f or not f.filename: flash('Choose the results file (Excel or CSV).', 'error'); return back
+    name = f.filename.lower(); data = f.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024: flash('The file is too large (5 MB at most).', 'error'); return back
+    try:
+        if name.endswith('.csv'):
+            rows = list(csv.reader(io.StringIO(data.decode('utf-8-sig', errors='replace'))))
+        elif name.endswith('.xlsx'):
+            from openpyxl import load_workbook
+            ws = load_workbook(io.BytesIO(data), read_only=True, data_only=True).active
+            rows = [['' if v is None else str(v).strip() for v in r] for r in ws.iter_rows(values_only=True)]
+        else: raise ValueError('use an Excel (.xlsx) or CSV file')
+    except Exception as exc:
+        flash(f'Could not read the results file: {exc}', 'error'); return back
+    rows = [r for r in rows if any(str(x).strip() for x in r)]
+    head_at = next((i for i, r in enumerate(rows[:10]) if any(bece_key(h) in ('indexnumber', 'index', 'indexno') for h in r)), None)
+    if head_at is None:
+        flash('The file needs a heading row with an "Index Number" column and subject columns (for example English Lang., Mathematics, Science, Social Stud.).', 'error'); return back
+    head = [bece_key(h) for h in rows[head_at]]
+    idx_col = next(i for i, h in enumerate(head) if h in ('indexnumber', 'index', 'indexno'))
+    sub_cols = {i: BECE_ALIASES[h] for i, h in enumerate(head) if h in BECE_ALIASES}
+    unknown = [rows[head_at][i] for i, h in enumerate(head) if h and i != idx_col and h not in BECE_ALIASES and h not in ('candidatename', 'name', 'sn', 'no', 'aggregate', 'agg', 'gender', 'sex')]
+    if not sub_cols: flash('No subject columns were recognised in the heading row.', 'error'); return back
+    conn = db(); errors = []; plan = []; seen = set()
+    by_index = {r['waec_index']: r for r in conn.execute("SELECT id,first_name,last_name,waec_index FROM students WHERE waec_index IS NOT NULL AND waec_index<>''")}
+    for n, r in enumerate(rows[head_at + 1:], start=head_at + 2):
+        raw = re.sub(r'[\s-]', '', str(r[idx_col]) if idx_col < len(r) else '')
+        if raw.endswith('.0'): raw = raw[:-2]
+        if not raw: continue
+        if raw.isdigit() and len(raw) in (9, 11): raw = '0' + raw          # spreadsheets drop the leading zero
+        st = by_index.get(raw)
+        if not st: errors.append(f'Row {n}: index number {raw} is not recorded for any pupil (add it on the BECE index numbers page first).'); continue
+        if raw in seen: errors.append(f'Row {n}: index number {raw} appears twice.'); continue
+        seen.add(raw); grades = {}
+        for i, sub in sub_cols.items():
+            try: g = _parse_bece_grade(r[i] if i < len(r) else '')
+            except ValueError as bad: errors.append(f"Row {n} ({st['first_name']} {st['last_name']}), {sub}: '{bad}' is not a grade (1 to 9, or P)."); continue
+            if g is not None: grades[sub] = g
+        plan.append((st['id'], grades))
+    if errors:
+        for e in errors[:12]: flash(e, 'error')
+        if len(errors) > 12: flash(f'…and {len(errors) - 12} more problems.', 'error')
+        flash('Nothing was imported. Correct the file and upload it again.', 'error'); return back
+    for sid, grades in plan:
+        current = {r['subject']: r['grade'] for r in conn.execute('SELECT subject,grade FROM bece_results WHERE student_id=? AND exam_year=?', (sid, year))}
+        current.update(grades); _save_bece_grades(conn, sid, year, current)
+    conn.commit(); audit('import', 'bece_results', None, f'BECE {year}: results imported for {len(plan)} candidate(s)')
+    flash(f'Imported BECE {year} results for {len(plan)} candidate{"" if len(plan) == 1 else "s"}.'
+          + (f' Columns not used: {", ".join(map(str, unknown))}.' if unknown else ''), 'success')
+    return back
+
+@app.route('/bece/analysis')
+@roles_required(*BECE_VIEW_ROLES)
+def bece_analysis():
+    _bece_view_allowed()
+    year = _bece_selected_year(); cands = _bece_candidates(year)
+    with_results = [c for c in cands if c['grades']]; complete = [c for c in with_results if c['aggregate'] is not None]
+    aggs = sorted(c['aggregate'] for c in complete)
+    passed = [a for a in aggs if a <= BECE_PASS_AGGREGATE]
+    bands = [('6 – 10', 6, 10), ('11 – 15', 11, 15), ('16 – 20', 16, 20), ('21 – 25', 21, 25), ('26 – 30', 26, 30),
+             (f'31 – {BECE_PASS_AGGREGATE}', 31, BECE_PASS_AGGREGATE), (f'Above {BECE_PASS_AGGREGATE}', BECE_PASS_AGGREGATE + 1, 54)]
+    spread = [(label, sum(1 for a in aggs if lo <= a <= hi)) for label, lo, hi in bands]
+    subjects = []
+    for sub in BECE_SUBJECTS:
+        gs = [c['grades'][sub] for c in with_results if sub in c['grades']]
+        if gs: subjects.append({'name': sub, 'core': sub in BECE_CORE, 'n': len(gs), 'avg': sum(gs) / len(gs), 'top': sum(1 for g in gs if g <= 3) / len(gs) * 100,
+                                'low': sum(1 for g in gs if g >= 8) / len(gs) * 100, 'dist': [gs.count(k) for k in range(1, 10)]})
+    ranked = sorted(subjects, key=lambda x: x['avg'])
+    top = sorted(complete, key=lambda c: (c['aggregate'], c['last_name']))[:10]
+    return render_template('bece_analysis.html', year=year, years=_bece_years(), cands=cands, with_results=with_results, complete=complete, aggs=aggs,
+                           passed=passed, pass_line=BECE_PASS_AGGREGATE, spread=spread, subjects=subjects, best=ranked[:3],
+                           weakest=(ranked[-3:][::-1] if len(ranked) > 3 else []), top=top, median=(aggs[len(aggs) // 2] if aggs else None),
+                           pending=sum(len(c['pending']) for c in cands))
+
+def can_see_bece(user=None):
+    try:
+        u = user or current_user()
+        if not u or u['role'] not in BECE_VIEW_ROLES: return False
+        sc = class_scope(u)
+        return sc is None or any(is_bece_class(n) for n in sc)
+    except Exception:
+        return False                     # the menu must still draw (for example on an error page)
+app.jinja_env.globals.update(can_see_bece=can_see_bece)
+
+def student_bece(student_id):
+    """Every BECE sitting recorded for one pupil, newest first, for the profile."""
+    out = {}
+    for r in db().execute('SELECT exam_year,subject,grade FROM bece_results WHERE student_id=? ORDER BY exam_year DESC', (student_id,)):
+        out.setdefault(r['exam_year'], {})[r['subject']] = r['grade']
+    return [{'year': y, 'grades': g, 'aggregate': bece_aggregate({k: v for k, v in g.items() if v})} for y, g in out.items()]
 
 # -- ID cards (students and staff) --------------------------------------------------------------------------
 ID_CARD_ROLES=('Administrator','Headteacher','Admissions Officer','Proprietor', 'Accountant')
