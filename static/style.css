@@ -425,3 +425,4 @@ table.register .closed{background:#eee}.reg-mark.m-absent{color:#c0392b;font-wei
 .del-bar .reason{display:flex;flex-direction:column;gap:4px;font-weight:600;margin:8px 0}.del-bar textarea{width:100%;font-weight:400}
 tr.del-pending td{background:#fff4e5}.status-pill.bad{background:#fde8e8;color:#b3261e}
 .decide-form{display:flex;flex-direction:column;gap:6px;min-width:220px}.decide-form input{width:100%}
+.paye-months-h{margin:22px 0 6px}.statement-table td.owe{color:#8a1c2e;font-weight:700}
