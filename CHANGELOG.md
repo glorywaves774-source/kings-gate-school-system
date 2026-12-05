@@ -1,3 +1,8 @@
+# Matron / Cook role
+
+- New role **Matron / Cook** for the boarding matron and kitchen staff. They see a read-only **Boarders** page (boarding pupils by class, girls and boys, parent's phone, printable), **Inventory & Stores** for food and supplies, the **School Calendar** and **My payslips**; nothing else (no student records, fees, payroll or staff). Administrators, the Proprietor, the Accountant and the Headteacher also see the Boarders page.
+- **Give access** suggests Matron / Cook for positions containing matron, cook or caterer.
+
 # Give access to staff without an account
 
 - **User access** now lists **Staff without sign-in access**: Staff & HR records with no account. **Give access** creates the account in one click, with the role and class read from the position (for example "Class Teacher: Nursery"), a username from the name (e.g. obore.comfort) and the phone from the staff record, and links the staff record to it (for My payslips). The system makes the password; nobody types it.

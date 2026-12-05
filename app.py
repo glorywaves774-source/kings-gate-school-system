@@ -54,9 +54,9 @@ app.config['TEMPLATES_AUTO_RELOAD'] = False
 from pwa import register_pwa  # noqa: E402
 PWA_ENDPOINTS = register_pwa(app, name='Kings Gate International School', short_name='Kings Gate', theme='#50106e', background='#f7f6fa', description='School management system for Kings Gate International School.')
 
-ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Class Teacher','Subject Teacher','Accountant','Admissions Officer','Librarian','Storekeeper','Parent/Guardian','Student']
+ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Class Teacher','Subject Teacher','Accountant','Admissions Officer','Librarian','Storekeeper','Matron / Cook','Parent/Guardian','Student']
 
-ASSIGNABLE_ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Admissions Officer','Class Teacher','Subject Teacher','Accountant','Librarian','Storekeeper','Parent/Guardian','Student']
+ASSIGNABLE_ROLES = ['Administrator','Proprietor','Headteacher','Teacher','Admissions Officer','Class Teacher','Subject Teacher','Accountant','Librarian','Storekeeper','Matron / Cook','Parent/Guardian','Student']
 STUDENT_ACCESS_ROLES = {'Administrator','Proprietor','Accountant','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher'}
 FINANCE_ROLES = {'Administrator','Accountant','Proprietor','Headteacher'}
 RESIDENCES = ('Day','Boarding')
@@ -351,6 +351,7 @@ def home_url(user=None):
     if role in DASHBOARD_ROLES: return url_for('dashboard')
     if role=='Librarian': return url_for('module_list',key='library')
     if role=='Storekeeper': return url_for('module_list',key='inventory')
+    if role=='Matron / Cook': return url_for('boarders')
     return url_for('module_list',key='calendar')
 
 def _pw_fingerprint(password_hash):
@@ -796,6 +797,23 @@ def students_residence():
         flash(f'Saved. {changed} pupil{"" if changed==1 else "s"} updated.','success'); return redirect(url_for('students_residence',class_id=class_id))
     classes=conn.execute('SELECT id,name FROM classes WHERE active=1 ORDER BY id').fetchall()
     return render_template('students_residence.html',rows=rows,classes=classes,class_id=class_id)
+
+BOARDER_ROLES = ('Administrator', 'Proprietor', 'Accountant', 'Headteacher', 'Matron / Cook')
+
+@app.route('/boarders')
+@roles_required(*BOARDER_ROLES)
+def boarders():
+    """Read-only list of active boarding pupils for the matron and cook: who sleeps and eats at school, by class, with a parent's phone."""
+    conn = db()
+    rows = conn.execute("SELECT s.admission_no,s.first_name,s.last_name,s.gender,s.guardian_name,s.guardian_phone,c.name class_name FROM students s "
+                        "LEFT JOIN classes c ON c.id=s.class_id WHERE s.status='Active' AND s.residence='Boarding' ORDER BY c.id,s.last_name,s.first_name").fetchall()
+    day = conn.execute("SELECT COUNT(*) FROM students WHERE status='Active' AND residence='Day'").fetchone()[0]
+    unknown = conn.execute("SELECT COUNT(*) FROM students WHERE status='Active' AND (residence IS NULL OR residence='')").fetchone()[0]
+    by_class = {}
+    for r in rows: by_class.setdefault(r['class_name'] or 'No class', []).append(r)
+    girls = sum(1 for r in rows if (r['gender'] or '').lower().startswith('f')); boys = sum(1 for r in rows if (r['gender'] or '').lower().startswith('m'))
+    return render_template('boarders.html', by_class=by_class, total=len(rows), girls=girls, boys=boys, day=day, unknown=unknown)
+
 
 @app.route('/students/<int:student_id>')
 @roles_required(*STUDENT_ACCESS_ROLES)
@@ -1811,13 +1829,13 @@ MODULES = {
   ('class_name','Class','class',True),('day','Day','select:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday',True),('start_time','Start time (HH:MM)','text',True),('end_time','End time (HH:MM)','text',True),('subject_name','Subject or activity','text',True),('teacher_name','Teacher','text',False),('room','Room','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
  'admissions': {'label':'Admissions Applications','roles':{'Administrator','Headteacher','Admissions Officer','Accountant'},'description':'Track applicants, application decisions and conversion into student records.','fields':[
   ('applicant_name','Applicant full name','text',True),('date_of_birth','Date of birth','date',False),('requested_class','Requested class','class',True),('guardian_name','Parent or guardian','text',True),('guardian_phone','Guardian phone','text',True),('application_date','Application date','date',True),('application_status','Application status','select:Received|Under review|Accepted|Waitlisted|Rejected|Enrolled',True),('decision_notes','Decision notes','textarea',False)]},
- 'calendar': {'label':'School Calendar','roles':{'Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher','Accountant','Librarian','Storekeeper'},'description':'School events, term dates, meetings, holidays and examinations.','fields':[
+ 'calendar': {'label':'School Calendar','roles':{'Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher','Accountant','Librarian','Storekeeper','Matron / Cook'},'description':'School events, term dates, meetings, holidays and examinations.','fields':[
   ('event_name','Event name','text',True),('event_type','Event type','select:Term date|Examination|Holiday|PTA meeting|Staff meeting|School event|Extracurricular',True),('event_date','Date','date',True),('end_date','End date','date',False),('location','Location','text',False),('details','Details','textarea',False)]},
  'announcements': {'label':'Announcements','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'In-app school announcements. SMS and email delivery require configured provider credentials.','fields':[
   ('announcement_title','Title','text',True),('audience','Audience','select:All staff|Teachers|Parents|Students|Specific class',True),('class_name','Class, if applicable','class',False),('publish_date','Publish date','date',True),('message','Message','textarea',True),('announcement_status','Status','select:Draft|Published|Archived',True)]},
  'library': {'label':'Library','roles':{'Administrator','Headteacher','Librarian'},'description':'Book catalogue and issue/return tracking register.','fields':[
   ('book_title','Book title','text',True),('book_code','Book ID / ISBN','text',False),('author','Author','text',False),('category','Category','text',False),('transaction_type','Record type','select:Book registered|Book issued|Book returned|Lost|Damaged',True),('borrower_name','Borrower name','text',False),('borrower_admission_no','Student admission number','text',False),('event_date','Transaction date','date',True),('due_date','Due date','date',False)]},
- 'inventory': {'label':'Inventory & Stores','roles':{'Administrator','Proprietor','Accountant','Headteacher','Storekeeper'},'description':'Stock and school asset register.','fields':[
+ 'inventory': {'label':'Inventory & Stores','roles':{'Administrator','Proprietor','Accountant','Headteacher','Storekeeper','Matron / Cook'},'description':'Stock and school asset register.','fields':[
   ('item_name','Item name','text',True),('item_code','Asset / stock code','text',False),('category','Category','text',True),('quantity','Quantity','number',True),('minimum_stock','Low-stock alert level','number',False),('unit','Unit','text',False),('transaction_type','Transaction','select:Stock in|Stock out|Allocated|Damaged|Missing|Stocktake',True),('location','Location / department','text',False),('event_date','Transaction date','date',True),('supplier','Supplier','text',False),('notes','Notes','textarea',False)]},
  'finance': {'label':'Income & Expenditure','roles':{'Administrator','Proprietor','Accountant'},'description':'Record non-fee income and expenditure. This is a register, not a reconciled general ledger or statutory financial statement.','fields':[
   ('transaction_type','Transaction type','select:Income|Expenditure',True),('category','Category','text',True),('description','Description','text',True),('amount_cedis','Amount (GHS)','number',True),('event_date','Transaction date','date',True),('payment_method','Payment method','select:Cash|Bank transfer|MTN MoMo|Telecel Cash|AT Money|Other',True),('reference','Reference','text',False),('notes','Notes','textarea',False)]},
@@ -5141,7 +5159,7 @@ def user_install_link(user_id):
 
 # -- give sign-in access to staff who do not have it yet ------------------------------------------------
 STAFF_ROLE_WORDS = (('headteacher', 'Headteacher'), ('head teacher', 'Headteacher'), ('accountant', 'Accountant'), ('bursar', 'Accountant'),
-                    ('librarian', 'Librarian'), ('storekeeper', 'Storekeeper'), ('store keeper', 'Storekeeper'), ('admission', 'Admissions Officer'),
+                    ('librarian', 'Librarian'), ('matron', 'Matron / Cook'), ('cook', 'Matron / Cook'), ('caterer', 'Matron / Cook'), ('storekeeper', 'Storekeeper'), ('store keeper', 'Storekeeper'), ('admission', 'Admissions Officer'),
                     ('subject teacher', 'Subject Teacher'), ('subjectteacher', 'Subject Teacher'), ('class teacher', 'Class Teacher'), ('teacher', 'Teacher'))
 
 def staff_access_suggestion(p, class_names):
