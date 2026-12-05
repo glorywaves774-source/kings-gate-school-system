@@ -1,0 +1,9 @@
+{% extends 'base.html' %}{% block title %}Fill Staff & HR · Kings Gate International School{% endblock %}{% block page_heading %}Fill Staff &amp; HR from Subjects &amp; Teaching{% endblock %}{% block content %}
+<div class="receipt-actions"><a class="btn ghost" href="{{ url_for('module_list', key='staff') }}">← Staff &amp; HR</a></div>
+<section class="panel table-panel"><div class="panel-head"><div><h3>{{ rows|length }} teacher{{ '' if rows|length == 1 else 's' }} found in Subjects &amp; Teaching</h3>
+<p class="muted">New teachers are added to Staff &amp; HR. Teachers already there get their subjects and classes filled in; anything HR has already typed is left alone.</p></div></div>
+<div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Will be</th><th>Position</th><th>Section</th><th>Subjects and classes taught</th></tr></thead><tbody>
+{% for r in rows %}<tr><td><b>{{ r.name }}</b>{% if r.existing and r.existing.payload.full_name != r.name %}<small class="table-sub">matches “{{ r.existing.payload.full_name }}”</small>{% endif %}</td>
+<td><span class="status-pill {{ 'good' if r.action == 'add' else '' }}">{{ 'Added' if r.action == 'add' else 'Updated' }}</span></td><td>{{ r.existing.payload.position if r.existing and r.existing.payload.position else r.position }}</td><td>{{ r.department }}</td><td>{{ r.taught }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">No teacher names are entered in Subjects &amp; Teaching yet. Fill in “Assigned teacher” on each subject first.</td></tr>{% endfor %}</tbody></table></div>
+{% if rows %}<form method="post" class="filter-bar"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="confirm" value="yes"><button class="btn primary">Fill Staff &amp; HR now</button></form>{% endif %}</section>{% endblock %}
