@@ -1774,7 +1774,7 @@ def audit_page():
 # intentionally marked as configuration-dependent and are not simulated.
 MODULES = {
  'staff': {'label':'Staff & HR','roles':{'Administrator','Proprietor','Accountant','Headteacher'},'description':'Staff profiles, employment, qualifications, responsibilities and leave records. Payroll calculations require a separately configured payroll policy.','fields':[
-  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('ssnit_number','SSNIT number','text',False),('ghana_card','Ghana Card number (GHA-…)','text',False),('subjects_taught','Subjects and classes taught','textarea',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
+  ('full_name','Full name','text',True),('staff_number','Staff number','text',False),('position','Position','text',True),('department','Department','text',False),('phone','Phone','text',False),('email','Email','text',False),('qualification','Qualifications','text',False),('employment_date','Employment date','date',False),('line_manager','Line manager','text',False),('ssnit_number','SSNIT number','text',False),('tin','TIN (if different from the Ghana Card)','text',False),('ghana_card','Ghana Card number (GHA-…)','text',False),('subjects_taught','Subjects and classes taught','textarea',False),('gender','Sex','select:Male|Female',False),('staff_type','Staff type','select:Teaching|Non-teaching',False),('trained','Teacher training','select:Trained|Untrained',False),('bank_name','Bank (for salary)','text',False),('bank_branch','Bank branch','text',False),('account_name','Account name','text',False),('account_number','Account number','text',False),('employment_status','Employment status','select:Active|On leave|Suspended|Separated',True)]},
  'subjects': {'label':'Subjects & Teaching','roles':{'Administrator','Headteacher'},'description':'Subject catalogue and class allocation records.','fields':[
   ('subject_name','Subject name','text',True),('subject_code','Subject code','text',False),('class_name','Class','class',True),('teacher_name','Assigned teacher','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
  'attendance': {'label':'Student Attendance','roles':{'Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher'},'description':'Record attendance by date and class. Staff assigned to a class are restricted to that class.','fields':[
@@ -2325,6 +2325,7 @@ def _v3_title(key, p):
             'conduct': lambda: f"{p.get('academic_year','')} · {p.get('term','')} · {p.get('conduct','')}",
             'leave': lambda: f"{p.get('staff_name','')} · {p.get('leave_type','')} leave",
             'payroll': lambda: f"{p.get('staff_name','')} · {p.get('pay_month','')}",
+            'gra-payments': lambda: f"{p.get('payment_type','')} · {p.get('pay_month','')} · GHS {_num(p.get('amount_cedis')):,.2f}",
             'ssnit-payments': lambda: f"{p.get('scheme','')} · {p.get('pay_month','')} · GHS {_num(p.get('amount_cedis')):,.2f}",
             'lesson-plans': lambda: f"{p.get('class_name','')} · {p.get('subject_name','')} · week ending {p.get('week_ending','')} · {p.get('plan_status','')}",
             'class-work': lambda: f"{p.get('work_type','')}: {p.get('title','')} · {p.get('class_name','')} {p.get('subject_name','')}",
@@ -2521,6 +2522,127 @@ def staff_ssnit_history(name):
     sp = _staff_ssnit_details().get(name.strip().casefold(), {})
     totals = {k: round(sum(x[k] for x in rows), 2) for k in ('ssnit_employee', 'ssnit_employer', 'ssnit_total', 'ssnit_tier1', 'ssnit_tier2')}
     return render_template('ssnit_history.html', name=sp.get('full_name') or name, sp=sp, rows=rows, totals=totals)
+
+# -- GRA tax (PAYE) records --------------------------------------------------------------------------------------
+# PAYE deducted in a month is filed and paid to the Ghana Revenue Authority by the 15th of the following month; the
+# Employer's Annual Tax Deduction Schedule for a year is due by 30 April of the next year.
+MODULES['gra-payments'] = {'label': 'GRA tax payments', 'roles': {'Administrator', 'Proprietor', 'Accountant'},
+  'description': 'Each payment of staff income tax (PAYE) to the Ghana Revenue Authority, due with the monthly return by the 15th of the following month. Keep the GRA receipt or payment reference.',
+  'fields': [('pay_month', 'Tax month (YYYY-MM)', 'text', True), ('payment_type', 'Payment for', 'select:PAYE|Penalty or interest|Other', True),
+             ('amount_cedis', 'Amount paid (GHS)', 'number', True), ('event_date', 'Date paid', 'date', True),
+             ('payment_method', 'How it was paid', 'select:Bank|Mobile Money|Cheque|GRA Taxpayers Portal|Other', False),
+             ('reference', 'GRA receipt or payment reference', 'text', False), ('return_filed', 'Monthly return filed', 'select:Yes|No', False),
+             ('filed_on', 'Date the return was filed', 'date', False), ('notes', 'Notes', 'textarea', False)]}
+
+def _gra_validate(key, payload):
+    if key == 'staff':
+        payload['tin'] = re.sub(r'\s+', '', payload.get('tin', '')).upper()
+        return
+    if key != 'gra-payments': return
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', payload.get('pay_month', '')): raise ValueError('Enter the tax month as YYYY-MM, for example 2026-11.')
+    if _num(payload.get('amount_cedis')) <= 0: raise ValueError('The amount paid must be greater than zero.')
+
+def _paye_rows(month_prefix):
+    """Approved and paid payroll for a month ('2026-11') or a year ('2026'), with each person's tax details."""
+    staff = _staff_ssnit_details(); rows = []
+    for r in _records('payroll'):
+        p = r['payload']
+        if not (p.get('pay_month') or '').startswith(month_prefix) or p.get('payroll_status') not in ('Approved', 'Paid'): continue
+        sp = staff.get((p.get('staff_name') or '').strip().casefold(), {})
+        gross = _num(p.get('gross_pay')) or (_num(p.get('basic_salary')) + _num(p.get('allowances')))
+        relief = _num(p.get('ssnit_employee'))
+        rows.append({'name': p.get('staff_name'), 'month': p.get('pay_month'), 'tin': sp.get('tin', ''), 'ghana_card': sp.get('ghana_card', ''),
+                     'position': sp.get('position', ''), 'basic': _num(p.get('basic_salary')), 'allowances': _num(p.get('allowances')), 'gross': round(gross, 2),
+                     'relief': relief, 'chargeable': _num(p.get('chargeable_income')) or round(gross - relief, 2), 'paye': _num(p.get('income_tax')),
+                     'auto': bool(p.get('paye_auto')), 'record_id': r['id']})
+    return rows
+
+def _gra_payments(month_prefix):
+    return [r for r in _records('gra-payments') if (r['payload'].get('pay_month') or '').startswith(month_prefix)]
+
+PAYE_KEYS = ('basic', 'allowances', 'gross', 'relief', 'chargeable', 'paye')
+
+@app.route('/payroll/paye')
+@roles_required('Administrator', 'Proprietor', 'Accountant')
+def paye_records():
+    """Monthly PAYE schedule for GRA, with the due date and what has been paid."""
+    month = request.args.get('month', date.today().strftime('%Y-%m')).strip()
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month): abort(400)
+    rows = sorted(_paye_rows(month), key=lambda x: (x['name'] or '').lower())
+    totals = {k: round(sum(x[k] for x in rows), 2) for k in PAYE_KEYS}
+    payments = _gra_payments(month)
+    paid = round(sum(_num(r['payload'].get('amount_cedis')) for r in payments if r['payload'].get('payment_type') == 'PAYE'), 2)
+    y, m = int(month[:4]), int(month[5:])
+    due = date(y + (m == 12), 1 if m == 12 else m + 1, 15)
+    filed = any(r['payload'].get('return_filed') == 'Yes' for r in payments)
+    owed = totals['paye']
+    state = 'Nothing due' if owed <= 0 else ('Paid' if paid >= owed - 0.01 else ('Overdue' if date.today() > due else 'Due'))
+    missing = [x['name'] for x in rows if not x['tin'] and not x['ghana_card']]
+    label = datetime.strptime(month + '-01', '%Y-%m-%d').strftime('%B %Y')
+    if request.args.get('format') == 'xlsx':
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook(); ws = wb.active; ws.title = 'PAYE ' + month
+        ws.append(['KINGS GATE INTERNATIONAL SCHOOL · PAYE schedule for GRA', '', '', label]); ws.append([])
+        ws.append(['#', 'Staff member', 'TIN', 'Ghana Card', 'Position', 'Basic salary', 'Allowances', 'Gross pay', 'SSNIT relief (5.5%)', 'Chargeable income', 'PAYE deducted'])
+        [setattr(c, 'font', Font(bold=True)) for c in ws[3]]
+        for i, x in enumerate(rows, 1):
+            ws.append([i, x['name'], x['tin'], x['ghana_card'], x['position'], x['basic'], x['allowances'], x['gross'], x['relief'], x['chargeable'], x['paye']])
+        ws.append(['', 'Total', '', '', ''] + [totals[k] for k in PAYE_KEYS]); [setattr(c, 'font', Font(bold=True)) for c in ws[ws.max_row]]
+        ws.append([]); ws.append(['Number of employees', len(rows)]); ws.append(['Due to GRA by', due.strftime('%d %B %Y')])
+        ws.column_dimensions['B'].width = 28; ws.column_dimensions['C'].width = 16; ws.column_dimensions['D'].width = 18
+        out = io.BytesIO(); wb.save(out); out.seek(0)
+        audit('export', 'paye', None, f'PAYE schedule {month}')
+        return send_file(out, as_attachment=True, download_name=f'paye-schedule-{month}.xlsx', mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return render_template('paye_records.html', month=month, label=label, rows=rows, totals=totals, payments=payments, paid=paid, owed=owed,
+                           left=round(max(owed - paid, 0), 2), state=state, due=due.strftime('%d %B %Y'), filed=filed, missing=missing, year=str(y))
+
+@app.route('/payroll/paye/annual')
+@roles_required('Administrator', 'Proprietor', 'Accountant')
+def paye_annual():
+    """Employer's Annual Tax Deduction Schedule: each person's employment income and tax for the year (due by 30 April)."""
+    year = request.args.get('year', str(date.today().year - (1 if date.today().month <= 4 else 0))).strip()
+    if not re.fullmatch(r'\d{4}', year): abort(400)
+    people = {}
+    for x in _paye_rows(year + '-'):
+        k = (x['name'] or '').strip().casefold()
+        p = people.setdefault(k, dict(x, months=0, **{key: 0.0 for key in PAYE_KEYS}))
+        p['months'] += 1
+        for key in PAYE_KEYS: p[key] = round(p[key] + x[key], 2)
+    rows = sorted(people.values(), key=lambda x: (x['name'] or '').lower())
+    totals = {k: round(sum(x[k] for x in rows), 2) for k in PAYE_KEYS}
+    by_month = {}
+    for x in _paye_rows(year + '-'): by_month[x['month']] = round(by_month.get(x['month'], 0) + x['paye'], 2)
+    paid_by_month = {}
+    for r in _gra_payments(year + '-'):
+        if r['payload'].get('payment_type') == 'PAYE':
+            mo = r['payload'].get('pay_month'); paid_by_month[mo] = round(paid_by_month.get(mo, 0) + _num(r['payload'].get('amount_cedis')), 2)
+    months = [{'month': f'{year}-{m:02d}', 'label': date(int(year), m, 1).strftime('%B'), 'deducted': by_month.get(f'{year}-{m:02d}', 0), 'paid': paid_by_month.get(f'{year}-{m:02d}', 0)} for m in range(1, 13)]
+    if request.args.get('format') == 'xlsx':
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook(); ws = wb.active; ws.title = f'Annual {year}'
+        ws.append([f"KINGS GATE INTERNATIONAL SCHOOL · Employer's Annual Tax Deduction Schedule {year}"]); ws.append([])
+        ws.append(['#', 'Staff member', 'TIN', 'Ghana Card', 'Months paid', 'Basic salary', 'Allowances', 'Total employment income', 'SSNIT relief', 'Chargeable income', 'Tax deducted'])
+        [setattr(c, 'font', Font(bold=True)) for c in ws[3]]
+        for i, x in enumerate(rows, 1): ws.append([i, x['name'], x['tin'], x['ghana_card'], x['months']] + [x[k] for k in PAYE_KEYS])
+        ws.append(['', 'Total', '', '', ''] + [totals[k] for k in PAYE_KEYS]); [setattr(c, 'font', Font(bold=True)) for c in ws[ws.max_row]]
+        ws2 = wb.create_sheet('By month'); ws2.append(['Month', 'PAYE deducted', 'Paid to GRA'])
+        for mo in months: ws2.append([mo['label'], mo['deducted'], mo['paid']])
+        ws.column_dimensions['B'].width = 28
+        out = io.BytesIO(); wb.save(out); out.seek(0)
+        audit('export', 'paye', None, f'Annual tax deduction schedule {year}')
+        return send_file(out, as_attachment=True, download_name=f'annual-tax-deduction-schedule-{year}.xlsx', mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return render_template('paye_annual.html', year=year, rows=rows, totals=totals, months=months, due=f'30 April {int(year) + 1}')
+
+@app.route('/staff/tax/<path:name>')
+@roles_required('Administrator', 'Proprietor', 'Accountant')
+def staff_tax_history(name):
+    rows = sorted([x for x in _paye_rows('') if (x['name'] or '').strip().casefold() == name.strip().casefold()], key=lambda x: x['month'], reverse=True)
+    sp = _staff_ssnit_details().get(name.strip().casefold(), {})
+    if not rows and not sp: abort(404)
+    totals = {k: round(sum(x[k] for x in rows), 2) for k in PAYE_KEYS}
+    return render_template('staff_tax_history.html', name=sp.get('full_name') or name, sp=sp, rows=rows, totals=totals)
 
 @app.route('/payroll/<int:record_id>/payslip')
 @roles_required(*FINANCE_VIEW_ROLES)
@@ -4348,6 +4470,7 @@ def _prior_payload(record_id):
 def _gap_validate(key, payload, record_id):
     user = current_user()
     _ssnit_validate(key, payload)
+    _gra_validate(key, payload)
     if key == 'lesson-plans':
         prior = _prior_payload(record_id)
         status, before = payload.get('plan_status'), prior.get('plan_status')

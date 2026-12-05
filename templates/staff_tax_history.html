@@ -1,0 +1,8 @@
+{% extends 'base.html' %}{% block title %}Tax · {{ name }} · Kings Gate International School{% endblock %}{% block page_heading %}Income tax (PAYE) · {{ name }}{% endblock %}{% block content %}
+<div class="receipt-actions no-print"><a class="btn ghost" href="{{ url_for('paye_records') }}">← GRA tax records</a><button class="btn primary" data-print>Print</button></div>
+<article class="receipt-sheet"><div class="register-title"><b>KINGS GATE INTERNATIONAL SCHOOL</b><span>INCOME TAX DEDUCTED · {{ name|upper }}</span></div>
+<div class="receipt-fields"><div><span>TIN</span><b>{{ sp.tin or 'Not recorded' }}</b></div><div><span>Ghana Card</span><b>{{ sp.ghana_card or 'Not recorded' }}</b></div><div><span>Position</span><b>{{ sp.position or '—' }}</b></div><div><span>Employed since</span><b>{{ sp.employment_date or '—' }}</b></div></div>
+<div class="table-wrap"><table class="statement-table"><thead><tr><th>Month</th><th class="num">Gross pay</th><th class="num">SSNIT relief</th><th class="num">Chargeable</th><th class="num">PAYE</th></tr></thead><tbody>
+{% for x in rows %}<tr><td>{{ x.month }}</td>{% for k in ['gross','relief','chargeable','paye'] %}<td class="num">{{ '{:,.2f}'.format(x[k]) }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="5" class="muted">No approved or paid payroll yet.</td></tr>{% endfor %}
+{% if rows %}<tr class="st-total"><td><b>Total</b></td>{% for k in ['gross','relief','chargeable','paye'] %}<td class="num"><b>{{ '{:,.2f}'.format(totals[k]) }}</b></td>{% endfor %}</tr>{% endif %}</tbody></table></div>
+<p class="muted reg-key">Worked out from the school's payroll records.</p></article>{% endblock %}
