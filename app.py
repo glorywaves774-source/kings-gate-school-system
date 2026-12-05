@@ -2695,7 +2695,25 @@ def payslip(record_id):
         _, own = _own_payroll(user)
         if record_id not in {r['id'] for r in own}: abort(404)
     audit('view', 'payroll', record_id, 'Opened payslip')
-    return render_template('payslip.html', p=_payload_of(row), record=row)
+    p = _payload_of(row)
+    return render_template('payslip.html', p=p, record=row, sp=_staff_ssnit_details().get((p.get('staff_name') or '').strip().casefold(), {}),
+                           autoprint=request.args.get('print') == '1')
+
+@app.route('/payroll/payslips')
+@roles_required(*FINANCE_VIEW_ROLES)
+def payslips_all():
+    """Every payslip for a month, one per printed page, for the office to print and hand out."""
+    month = request.args.get('month', date.today().strftime('%Y-%m')).strip()
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month): abort(400)
+    drafts = request.args.get('drafts') == '1'
+    rows = [r for r in _records('payroll') if r['payload'].get('pay_month') == month and (drafts or r['payload'].get('payroll_status') in ('Approved', 'Paid'))]
+    rows.sort(key=lambda r: (r['payload'].get('staff_name') or '').lower())
+    staff = _staff_ssnit_details()
+    slips = [{'p': r['payload'], 'record': r, 'sp': staff.get((r['payload'].get('staff_name') or '').strip().casefold(), {})} for r in rows]
+    skipped = sum(1 for r in _records('payroll') if r['payload'].get('pay_month') == month and r['payload'].get('payroll_status') not in ('Approved', 'Paid'))
+    audit('view', 'payroll', None, f'Opened all payslips for {month}')
+    return render_template('payslips_all.html', slips=slips, month=month, label=datetime.strptime(month + '-01', '%Y-%m-%d').strftime('%B %Y'),
+                           drafts=drafts, skipped=0 if drafts else skipped)
 
 # -- fee generation, arrears, cashbook -------------------------------------------------------------------
 def _scholarship_discount(student_id, year, term, total):

@@ -426,3 +426,7 @@ table.register .closed{background:#eee}.reg-mark.m-absent{color:#c0392b;font-wei
 tr.del-pending td{background:#fff4e5}.status-pill.bad{background:#fde8e8;color:#b3261e}
 .decide-form{display:flex;flex-direction:column;gap:6px;min-width:220px}.decide-form input{width:100%}
 .paye-months-h{margin:22px 0 6px}.statement-table td.owe{color:#8a1c2e;font-weight:700}
+@media print{.payslip-sheet{break-after:page;page-break-after:always;margin:0 auto}.payslip-sheet:last-of-type{break-after:auto}}.payslip-sheet+.payslip-sheet{margin-top:24px}
+@media print{.payslip-sheet{font-size:12px}.payslip-sheet .receipt-head{padding-bottom:8px}.payslip-sheet .receipt-fields{gap:6px 24px}.payslip-sheet .receipt-fields>div{padding:4px 0}
+.payslip-sheet table th,.payslip-sheet table td{padding:5px 8px}.payslip-sheet .table-wrap{margin-top:10px!important}.payslip-sheet table+table{margin-top:8px!important}
+.payslip-sheet .receipt-total{padding:8px 0}.payslip-sheet .receipt-sign{margin-top:22px}.payslip-sheet .receipt-note{margin:6px 0}}

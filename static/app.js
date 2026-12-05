@@ -296,3 +296,8 @@ document.addEventListener('change', function (e) {
     catch (x) { note('Index number: ' + text); }
   });
 })();
+
+/* Pages opened with ?print=1 (the "Print" links beside each payslip) open the print dialog straight away. */
+(function () {
+  if (document.querySelector('[data-autoprint]')) window.addEventListener('load', function () { setTimeout(function () { window.print(); }, 300); });
+})();
