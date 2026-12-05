@@ -85,6 +85,7 @@ def clean_waec_index(value, class_name, status, student_id=None, conn=None, exis
     if clash: return None,f"That BECE index number is already recorded for pupil {clash['admission_no']}."
     return v,None
 MANAGE_ROLES = {'Administrator','Headteacher','Admissions Officer'}
+REGISTER_ROLES = MANAGE_ROLES | {'Accountant'}   # can register pupils who come for admission and correct their records
 VIEW_ALL_ROLES = {'Administrator','Proprietor','Accountant','Headteacher'}
 
 
@@ -694,10 +695,10 @@ def students():
         sql+=f' AND c.name IN {_in(_sc)}'; args+=_sc
     sql+=' ORDER BY s.last_name,s.first_name'
     rows=conn.execute(sql,args).fetchall()
-    return render_template('students.html', students=rows, student_choices=[x for x in conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,s.class_id,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id ORDER BY s.last_name,s.first_name").fetchall() if (_sc is None or x['class_name'] in _sc) and (not class_id.isdigit() or x['class_id']==int(class_id))], classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender,'residence':request.args.get('residence','')}, can_manage=current_user()['role'] in MANAGE_ROLES)
+    return render_template('students.html', students=rows, student_choices=[x for x in conn.execute("SELECT s.id,s.admission_no,s.first_name,s.last_name,s.class_id,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id ORDER BY s.last_name,s.first_name").fetchall() if (_sc is None or x['class_name'] in _sc) and (not class_id.isdigit() or x['class_id']==int(class_id))], classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall(), filters={'q':q,'student_id':selected_student,'class_id':class_id,'status':status,'gender':gender,'residence':request.args.get('residence','')}, can_manage=current_user()['role'] in MANAGE_ROLES, can_register=current_user()['role'] in REGISTER_ROLES)
 
 @app.route('/students/new', methods=['GET','POST'])
-@roles_required(*MANAGE_ROLES)
+@roles_required(*REGISTER_ROLES)
 def student_new():
     conn=db(); classes=conn.execute('SELECT * FROM classes WHERE active=1 ORDER BY id').fetchall()
     if request.method=='POST':
@@ -806,10 +807,10 @@ def student_detail(student_id):
     if _sc is not None and s['class_name'] not in _sc: abort(403)
     fees=conn.execute('SELECT * FROM fees WHERE student_id=? ORDER BY payment_date DESC,id DESC',(student_id,)).fetchall()
     history=conn.execute('SELECT * FROM enrolment_history WHERE student_id=? ORDER BY changed_at DESC',(student_id,)).fetchall()
-    return render_template('student_detail.html',bece=student_bece(student_id),bece_portal=WAEC_PORTAL,bece_words=BECE_WORDS,bece_subjects=BECE_SUBJECTS, student=s, fees=fees, history=history, can_manage=u['role'] in MANAGE_ROLES, can_finance=u['role'] in FINANCE_ROLES)
+    return render_template('student_detail.html',bece=student_bece(student_id),bece_portal=WAEC_PORTAL,bece_words=BECE_WORDS,bece_subjects=BECE_SUBJECTS, student=s, fees=fees, history=history, can_manage=u['role'] in MANAGE_ROLES, can_register=u['role'] in REGISTER_ROLES, can_finance=u['role'] in FINANCE_ROLES)
 
 @app.route('/students/<int:student_id>/edit', methods=['GET','POST'])
-@roles_required(*MANAGE_ROLES)
+@roles_required(*REGISTER_ROLES)
 def student_edit(student_id):
     conn=db(); s=conn.execute('SELECT * FROM students WHERE id=?',(student_id,)).fetchone()
     if not s: abort(404)
@@ -1808,7 +1809,7 @@ MODULES = {
   ('student_id','Student','student',True),('class_name','Class','class',True),('subject_name','Subject','text',True),('assessment_type','Assessment type','select:Classwork|Homework|Quiz|Project|Examination',True),('assessment_name','Assessment name','text',True),('event_date','Assessment date','date',True),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True),('score','Score earned','number',True),('maximum_score','Maximum score','number',True),('teacher_comment','Teacher comment','textarea',False)]},
  'timetable': {'label':'Timetable','roles':{'Administrator','Headteacher','Class Teacher','Subject Teacher','Teacher'},'description':'Lesson and activity schedule register. Check teacher, room and class conflicts before publishing.','fields':[
   ('class_name','Class','class',True),('day','Day','select:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday',True),('start_time','Start time (HH:MM)','text',True),('end_time','End time (HH:MM)','text',True),('subject_name','Subject or activity','text',True),('teacher_name','Teacher','text',False),('room','Room','text',False),('academic_year','Academic year','text',True),('term','Term','select:Term 1|Term 2|Term 3',True)]},
- 'admissions': {'label':'Admissions Applications','roles':{'Administrator','Headteacher','Admissions Officer'},'description':'Track applicants, application decisions and conversion into student records.','fields':[
+ 'admissions': {'label':'Admissions Applications','roles':{'Administrator','Headteacher','Admissions Officer','Accountant'},'description':'Track applicants, application decisions and conversion into student records.','fields':[
   ('applicant_name','Applicant full name','text',True),('date_of_birth','Date of birth','date',False),('requested_class','Requested class','class',True),('guardian_name','Parent or guardian','text',True),('guardian_phone','Guardian phone','text',True),('application_date','Application date','date',True),('application_status','Application status','select:Received|Under review|Accepted|Waitlisted|Rejected|Enrolled',True),('decision_notes','Decision notes','textarea',False)]},
  'calendar': {'label':'School Calendar','roles':{'Administrator','Proprietor','Headteacher','Admissions Officer','Class Teacher','Subject Teacher','Teacher','Accountant','Librarian','Storekeeper'},'description':'School events, term dates, meetings, holidays and examinations.','fields':[
   ('event_name','Event name','text',True),('event_type','Event type','select:Term date|Examination|Holiday|PTA meeting|Staff meeting|School event|Extracurricular',True),('event_date','Date','date',True),('end_date','End date','date',False),('location','Location','text',False),('details','Details','textarea',False)]},
@@ -2065,7 +2066,7 @@ def module_new(key):
     return render_template('module_form.html',cfg=cfg,key=key,fields=fields,record=request.form.to_dict() if request.method=='POST' else None,record_id=None)
 
 @app.route('/modules/admissions/<int:record_id>/convert',methods=['POST'])
-@roles_required('Administrator','Headteacher','Admissions Officer')
+@roles_required('Administrator','Headteacher','Admissions Officer','Accountant')
 def admission_convert(record_id):
     conn=db(); row=conn.execute("SELECT * FROM school_records WHERE id=? AND module_key='admissions'",(record_id,)).fetchone()
     if not row: abort(404)
@@ -3874,14 +3875,14 @@ def _admission_row(record_id):
     return row
 
 @app.route('/modules/admissions/<int:record_id>/history')
-@roles_required('Administrator','Headteacher','Admissions Officer')
+@roles_required('Administrator','Headteacher','Admissions Officer','Accountant')
 def admission_history(record_id):
     row = _admission_row(record_id)
     history = db().execute('SELECT h.*,CASE WHEN u.super_admin=1 AND '+('0' if viewer_is_super() else '1')+' THEN \''+HIDDEN_NAME+'\' ELSE u.full_name END full_name FROM admission_history h LEFT JOIN users u ON u.id=h.changed_by WHERE h.record_id=? ORDER BY h.id', (record_id,)).fetchall()
     return render_template('admission_history.html', record=row, p=_payload_of(row), history=history)
 
 @app.route('/modules/admissions/<int:record_id>/letter')
-@roles_required('Administrator','Headteacher','Admissions Officer')
+@roles_required('Administrator','Headteacher','Admissions Officer','Accountant')
 def admission_letter(record_id):
     row = _admission_row(record_id); p = _payload_of(row)
     if row['status'] not in ('Accepted', 'Enrolled'): flash('An offer letter can only be printed for an accepted or enrolled applicant.', 'error'); return redirect(url_for('module_list', key='admissions'))
