@@ -1074,6 +1074,46 @@ def report_cards():
     classes=[c for c in db().execute('SELECT name FROM classes WHERE active=1 ORDER BY id').fetchall() if _sc is None or c['name'] in _sc]
     return render_template('report_cards.html',cards=cards,classes=classes,class_filter=class_filter,year=year,term=term,generated=date.today().isoformat(),grade_note=_scale_note(_scale))
 
+
+# -- correcting academic reports: administrators delete wrongly entered marks ---------------------------------
+def _assessment_rows(student_id, year='', term=''):
+    out = []
+    for r in db().execute("SELECT * FROM school_records WHERE module_key='assessments' AND student_id=? ORDER BY event_date,id", (student_id,)).fetchall():
+        try: p = json.loads(r['payload_json'])
+        except (ValueError, TypeError): p = {}
+        if year and p.get('academic_year') != year: continue
+        if term and p.get('term') != term: continue
+        out.append({'id': r['id'], 'p': p, 'created_at': r['created_at']})
+    return out
+
+@app.route('/report-cards/<int:student_id>/entries', methods=['GET', 'POST'])
+@roles_required('Administrator')
+def report_entries(student_id):
+    """Every mark behind one pupil's report for a year and term, so a wrongly entered one (or the whole report) can be deleted."""
+    st = db().execute('SELECT s.*,c.name class_name FROM students s LEFT JOIN classes c ON c.id=s.class_id WHERE s.id=?', (student_id,)).fetchone()
+    if not st: abort(404)
+    year = request.values.get('academic_year', '').strip(); term = request.values.get('term', '').strip()
+    if term and term not in ('Term 1', 'Term 2', 'Term 3'): abort(400)
+    rows = _assessment_rows(student_id, year, term)
+    if request.method == 'POST':
+        ids = {r['id'] for r in rows}
+        chosen = ids if request.form.get('scope') == 'all' else {int(x) for x in request.form.getlist('entry') if x.isdigit() and int(x) in ids}
+        if not chosen: flash('Tick the marks to delete first.', 'error')
+        elif request.form.get('confirm') != '1': flash('Tick the box to confirm the deletion.', 'error')
+        else:
+            gone = [r for r in rows if r['id'] in chosen]
+            conn = db()
+            for r in gone: conn.execute("DELETE FROM school_records WHERE id=? AND module_key='assessments'", (r['id'],))
+            conn.commit()
+            # the audit log keeps a copy of every deleted mark, so a mistake here can be traced and re-entered
+            audit('delete', 'assessment', student_id, f"Deleted {len(gone)} mark(s) from the report of {st['first_name']} {st['last_name']} ({year or 'all years'}, {term or 'all terms'}): "
+                  + json.dumps([{k: r['p'].get(k) for k in ('subject_name', 'assessment_type', 'score', 'maximum_score', 'academic_year', 'term', 'event_date')} for r in gone], ensure_ascii=False)[:3500])
+            flash(f"Deleted {len(gone)} mark{'' if len(gone) == 1 else 's'} from {st['first_name']}'s report.", 'success')
+            if request.form.get('scope') == 'all' or len(gone) == len(rows):
+                return redirect(url_for('report_cards', class_name=st['class_name'] or '', academic_year=year, term=term))
+            return redirect(url_for('report_entries', student_id=student_id, academic_year=year, term=term))
+    return render_template('report_entries.html', st=st, rows=rows, year=year, term=term)
+
 @app.route('/export/students.csv')
 @login_required
 def export_students():
